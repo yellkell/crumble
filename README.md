@@ -1,0 +1,75 @@
+# Crumble
+
+A building-demolition sandbox for WebXR, built with Meta's Immersive Web SDK
+(IWSDK 1.3). It is inspired by Aftershock on spawn.co, but the code, models and
+sounds here are original.
+
+![A rocket hits the hotel, its lower floors fail, and it collapses](preview.jpg)
+
+## Run it
+
+```sh
+npm install
+npm run dev
+```
+
+- **Desktop:** the command opens a browser window. Choose *Play on desktop*, or
+  *Enter VR* to use the emulated Quest 3.
+- **Quest, same Wi-Fi:** run `npx iwsdk dev status` and open the first address
+  under `runtimeUrls.network` in the Quest browser. Accept the warning about the
+  local certificate, then choose *Enter VR*.
+- **Quest, USB:** run `adb reverse tcp:8091 tcp:8091`, then open
+  `https://localhost:8091` in the Quest browser.
+
+`npm run build` writes a static site to `dist/`. WebXR needs HTTPS, so host it
+somewhere that provides it.
+
+## Controls
+
+| Action        | Headset           | Desktop          |
+| ------------- | ----------------- | ---------------- |
+| Move          | Left stick        | WASD, Shift runs |
+| Turn          | Right stick       | Mouse            |
+| Fire          | Right trigger     | Click            |
+| Grapple       | Hold left trigger | Right click or Q |
+| Switch weapon | B                 | 1, 2             |
+| Detonate      | Right grip        | E                |
+| Jump          | A                 | Space            |
+| Rebuild       | Hold X            | Hold R           |
+
+## How the destruction works
+
+IWSDK's physics (Havok) allows one rigid body per entity, and a Quest cannot
+simulate 1,500 loose pieces. So the work is split:
+
+1. `src/city/structure.ts` works out how weight flows from slabs into columns and
+   down to the ground. Losing a column loads its neighbours. Overloaded columns
+   build up strain and fail, which is how a collapse spreads.
+2. `src/systems/destruction.ts` hands only the parts that broke loose to Havok, as
+   room-sized chunks first, then single pieces, then rubble.
+3. Everything still standing is drawn with instancing, one draw call per piece type.
+
+| To change                              | Look in                      |
+| -------------------------------------- | ---------------------------- |
+| Buildings, streets, props              | `src/city/city.ts`           |
+| How strong a building is (`safety`)    | `src/city/city.ts`           |
+| Piece shapes                           | `src/city/kit.ts`            |
+| Blast size, physics limits per device  | `src/systems/destruction.ts` |
+| Walking, jumping, grapple, comfort     | `src/systems/player.ts`      |
+| Weapons and the wrist readout          | `src/systems/weapons.ts`     |
+| Fire, smoke, dust, sound               | `src/fx/`                    |
+
+## Tests
+
+With the dev server started by
+`npx iwsdk dev up --ai-mode agent --allow-browser-automation`, these drive the
+game in the emulator (they need Bash and Python with Pillow):
+
+```sh
+bash tests/xr.sh                 # every headset control
+bash tests/run.sh desktop.mjs    # every desktop control
+bash tests/run.sh blast.mjs      # bring down the hotel
+bash tests/run.sh others.mjs     # bring down the other four
+bash tests/run.sh cost.mjs       # main-thread time per frame
+bash tests/grapple.sh 0 20.6 -26.6   # grapple onto the hotel roof
+```
