@@ -73,5 +73,6 @@ bash tests/run.sh desktop.mjs    # every desktop control
 bash tests/run.sh blast.mjs      # bring down the hotel
 bash tests/run.sh others.mjs     # bring down the other four
 bash tests/run.sh cost.mjs       # main-thread time per frame
+bash tests/run.sh live.mjs       # play the published site
 bash tests/grapple.sh 0 20.6 -26.6   # grapple onto the hotel roof
 ```

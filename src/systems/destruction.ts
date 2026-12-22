@@ -137,6 +137,8 @@ export class DestructionSystem extends createSystem({
 
     // The shadow map is redrawn only while something moves.
     this.renderer.shadowMap.autoUpdate = false;
+    // Without this the first frames sample a shadow map that does not exist yet.
+    this.renderer.shadowMap.needsUpdate = true;
     for (const b of this.city.buildings) solveLoads(this.city, b, b.safety);
 
     const ground = new Object3D();
