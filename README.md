@@ -4,6 +4,8 @@ A building-demolition sandbox for WebXR, built with Meta's Immersive Web SDK
 (IWSDK 1.3). It is inspired by Aftershock on spawn.co, but the code, models and
 sounds here are original.
 
+**Play it: https://yellkell.github.io/crumble/** (Quest browser or desktop)
+
 ![A rocket hits the hotel, its lower floors fail, and it collapses](preview.jpg)
 
 ## Run it
@@ -21,8 +23,8 @@ npm run dev
 - **Quest, USB:** run `adb reverse tcp:8091 tcp:8091`, then open
   `https://localhost:8091` in the Quest browser.
 
-`npm run build` writes a static site to `dist/`. WebXR needs HTTPS, so host it
-somewhere that provides it.
+Every push to `main` builds the game and publishes it to GitHub Pages
+(`.github/workflows/pages.yml`).
 
 ## Controls
 

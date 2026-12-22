@@ -9,7 +9,17 @@ import { iwsdkDev } from '@iwsdk/vite-plugin-dev';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [iwsdkDev()],
+  plugins: [
+    iwsdkDev({
+      // Features this game never uses. The build fails if one is needed again.
+      bundle: {
+        exclude: [
+          'audio', 'camera', 'environmentRaycast', 'gaze', 'grabbing',
+          'layers', 'locomotion', 'sceneUnderstanding', 'spatialUI',
+        ],
+      },
+    }),
+  ],
   server: { host: '0.0.0.0', port: 8091, open: false },
   build: {
     outDir: 'dist',
