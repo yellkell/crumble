@@ -1,4 +1,5 @@
-"""Draws src/logo.svg: CRUMBLE! as solid block letters whose feet are breaking away.
+"""Draws src/logo.svg (CRUMBLE! as solid block letters whose feet are breaking away)
+and src/icon.svg (the C on its own). Then run: node tools/icons.mjs
 
 Run from the project folder: python tools/logo.py   (needs fonttools, brotli and shapely)
 The lettering starts from Bangers (SIL Open Font License, see public/licenses).
@@ -13,7 +14,7 @@ from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
 from shapely.ops import transform, unary_union, voronoi_diagram
 
 FONT = 'node_modules/@fontsource/bangers/files/bangers-latin-400-normal.woff2'
-OUT = 'src/logo.svg'
+OUT, ICON = 'src/logo.svg', 'src/icon.svg'
 INK, FACE, DOT, SHEEN = '#1a1026', '#ffe14d', '#ff8a00', '#fffbe0'
 SIDE_LOW, SIDE_RIGHT = '#8f2a2a', '#ee7414'
 BURST, BURST_DOT = '#e8303f', '#ff6a4d'
@@ -113,25 +114,25 @@ def dots(shape, top, bottom, step=10.5, biggest=5.6):
 clips = 0
 
 
-def block(shape, top, bottom, line=LINE, cracks=(), depth=DEPTH):
+def block(shape, top, bottom, line=LINE, cracks=(), depth=DEPTH, bold=1):
     """One solid, inked, dotted piece."""
     global clips
     clips += 1
     low, right = sides(shape, depth)
-    rim = shape.buffer(-5.5)
-    sheen = rim.difference(affinity.translate(rim, 4.5, 5.5)).buffer(-0.7).buffer(0.7)
+    rim = shape.buffer(-5.5 * bold)
+    sheen = rim.difference(affinity.translate(rim, 4.5 * bold, 5.5 * bold)).buffer(-0.7).buffer(0.7)
     out = [f'<path fill="{INK}" d="{path(sweep(shape, depth).buffer(line, join_style=1))}"/>']
     out.append(f'<path fill="{SIDE_RIGHT}" d="{path(right)}"/><path fill="{SIDE_LOW}" d="{path(low)}"/>')
     d = path(shape)
     out.append(f'<clipPath id="c{clips}"><path clip-rule="evenodd" d="{d}"/></clipPath>')
     out.append(f'<path fill="{FACE}" fill-rule="evenodd" d="{d}"/><g clip-path="url(#c{clips})" stroke="{DOT}" stroke-linecap="round">')
-    for size, marks in dots(shape, top, bottom).items():
+    for size, marks in dots(shape, top, bottom, 10.5 * bold, 5.6 * bold).items():
         out.append(f'<path stroke-width="{size}" d="{"".join(marks)}"/>')
     out.append('</g>')
     out.append(f'<path fill="{SHEEN}" d="{path(sheen)}"/>')
     for c in cracks:
         out.append(f'<path fill="{INK}" d="{path(c.intersection(shape.buffer(2)))}"/>')
-    out.append(f'<path fill="none" stroke="{INK}" stroke-width="5" stroke-linejoin="round" d="{d}"/>')
+    out.append(f'<path fill="none" stroke="{INK}" stroke-width="{5 * bold:g}" stroke-linejoin="round" d="{d}"/>')
     return ''.join(out)
 
 
@@ -277,4 +278,54 @@ def build():
     print(f'{OUT}: {len(body) / 1024:.0f} KB, {vx1 - vx0:.0f} x {vy1 - vy0:.0f}, {len(chunks)} chunks')
 
 
+def icon():
+    """A full-bleed square: the C, cracked and shedding its foot, over a burst and the game's striped sky."""
+    global rng
+    rng = random.Random(5)
+    c, _ = glyph(TTFont(FONT), 'C')
+    x0, y0, x1, y1 = c.bounds
+    k = 352 / (y1 - y0)
+    c = affinity.scale(affinity.translate(c, -x0, -y0), k * 1.22, k, origin=(0, 0)).buffer(9).segmentize(6)
+    c = affinity.rotate(c, -4, origin='centroid')
+    x0, y0, x1, y1 = c.bounds
+    c = affinity.translate(c, 240 - (x0 + x1) / 2, 232 - (y0 + y1) / 2)
+    x0, y0, x1, y1 = c.bounds
+    w, h = x1 - x0, y1 - y0
+
+    # Its foot breaks off at the lower right.
+    a, b = (x0 + w * 0.40, y1 + 10), (x0 + w * 0.66, y0 + h * 0.56)
+    edge = jagged(a, b, 17, 6)
+    gone = Polygon(edge + [(b[0] + 200, b[1]), (b[0] + 200, a[1] + 200), (a[0], a[1] + 200)]).buffer(0)
+    lost = c.intersection(gone)
+    c = max(parts(c.difference(gone)), key=lambda p: p.area)
+    lx0, ly0, lx1, ly1 = lost.bounds
+    seeds = MultiPoint([(lx0 + (lx1 - lx0) * u, ly0 + (ly1 - ly0) * v) for u, v in ((0.22, 0.75), (0.80, 0.30))])
+    chunks = []
+    for cell in voronoi_diagram(seeds, envelope=box(lx0 - 50, ly0 - 50, lx1 + 50, ly1 + 50)).geoms:
+        for piece in parts(lost.intersection(cell)):
+            if piece.area > 300:
+                u = (piece.centroid.x - lx0) / (lx1 - lx0)
+                chunks.append(affinity.rotate(affinity.translate(piece, 4 + 62 * u, 40 - 20 * u), 8 + 16 * u, origin='centroid'))
+    cracks = [crack(edge[2], (x0 + w * 0.10, y0 + h * 0.54), 16), crack((x0 + w * 0.62, y0 - 4), (x0 + w * 0.46, y0 + h * 0.24), 12, 5)]
+
+    svg = ['<rect width="512" height="512" fill="#0a8ff0"/>']
+    for i in range(12):
+        t = math.pi * 2 * i / 12 + 0.1
+        svg.append(f'<path fill="#2fb4ff" d="M256 262L{256 + 520 * math.cos(t):.0f} {262 + 520 * math.sin(t):.0f}L{256 + 520 * math.cos(t + 0.262):.0f} {262 + 520 * math.sin(t + 0.262):.0f}Z"/>')
+    n, pts = 15, []
+    for i in range(n * 2):
+        t, r = math.pi * i / n - 0.1, rng.uniform(236, 262) if i % 2 == 0 else rng.uniform(182, 192)
+        pts.append((254 + r * math.cos(t), 252 + r * math.sin(t)))
+    burst = Polygon(pts)
+    svg.append('<g id="art">')
+    svg.append(f'<path fill="{INK}" d="{path(affinity.translate(burst, 7, 10).union(burst).buffer(9, join_style=2, mitre_limit=3))}"/><path fill="{BURST}" d="{path(burst)}"/>')
+    svg.append(block(c, 90, 400, line=11, cracks=cracks, depth=(26, 34), bold=1.7))
+    for p in sorted(chunks, key=lambda p: p.centroid.x):
+        svg.append(block(p, 90, 440, line=10, depth=(17, 23), bold=1.7))
+    open(ICON, 'w', encoding='utf8', newline='\n').write(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">{"".join(svg)}</g></svg>\n')
+    print(f'{ICON}: {len("".join(svg)) / 1024:.0f} KB, {len(chunks)} chunks')
+
+
 build()
+icon()

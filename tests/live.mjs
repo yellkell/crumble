@@ -1,12 +1,12 @@
 // Opens the published site as a normal page (no editor frame, no emulator).
-const SITE = 'https://yellkell.github.io/crumble/';
-export default async ({ page }) => {
+const SITE = 'https://crumblevr.web.app/';
+export default async ({ page, url = SITE }) => {
   const p = await page.context().newPage();
   const logs = []; p.on('console', (m) => logs.push([Date.now(), m.type(), m.text().slice(0, 160)])); p.on('pageerror', (e) => logs.push([Date.now(), 'pageerror', String(e).slice(0, 200)]));
   const out = [];
   try {
     await p.setViewportSize({ width: 1200, height: 800 });
-    await p.goto(SITE, { waitUntil: 'load' });
+    await p.goto(url, { waitUntil: 'load' });
     await p.waitForSelector('#play:not([disabled])', { timeout: 40000 });
     await p.waitForTimeout(3000);
     const a = logs.length; await p.waitForTimeout(3000);

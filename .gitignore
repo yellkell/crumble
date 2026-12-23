@@ -46,3 +46,6 @@ pids/
 
 # Generated with absolute paths from this machine
 opencode.json
+
+# Firebase deploy cache
+.firebase/

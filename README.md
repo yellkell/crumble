@@ -4,7 +4,7 @@ A comic-book demolition sandbox for WebXR, built with Meta's Immersive Web SDK
 (IWSDK 1.3). It is inspired by Aftershock on spawn.co, but the code, models and
 sounds here are original.
 
-**Play it: https://yellkell.github.io/crumble/** (Quest browser or desktop)
+**Play it: https://crumblevr.web.app** (Quest browser or desktop)
 
 ![A rocket hits the hotel, its lower floors fail, and it collapses](preview.jpg)
 
@@ -25,8 +25,9 @@ npm run dev
 - **Quest, USB:** run `adb reverse tcp:8091 tcp:8091`, then open
   `https://localhost:8091` in the Quest browser.
 
-Every push to `main` builds the game and publishes it to GitHub Pages
-(`.github/workflows/pages.yml`).
+`npm run deploy` builds the game and publishes it to https://crumblevr.web.app
+(Firebase Hosting, needs `firebase login`). Every push to `main` also publishes a
+copy to https://yellkell.github.io/crumble/ (`.github/workflows/pages.yml`).
 
 ## Controls
 
@@ -96,6 +97,7 @@ game in the emulator (they need Bash and Python with Pillow):
 bash tests/xr.sh                 # every headset control
 bash tests/run.sh desktop.mjs    # every desktop control
 bash tests/run.sh title.mjs      # the title page on each kind of device
+node tests/solo.mjs game https://crumblevr.web.app/   # play a published copy
 bash tests/run.sh blast.mjs      # bring down the hotel
 bash tests/run.sh others.mjs     # bring down the other four
 bash tests/run.sh cost.mjs       # main-thread time per frame
@@ -119,4 +121,5 @@ bash tests/run.sh paint.mjs      # time to draw one frame on this computer
 
 Lettering is set in [Bangers](https://fonts.google.com/specimen/Bangers) by
 Vernon Adams, used under the SIL Open Font License 1.1.
-The title logo is `src/logo.svg`, drawn from the same font by `tools/logo.py`.
+The title logo and app icon are drawn from the same font by `tools/logo.py`;
+`tools/icons.mjs` renders the icon sizes in `public/icons`.

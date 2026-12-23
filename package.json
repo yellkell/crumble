@@ -11,6 +11,7 @@
     "reference:status": "iwsdk reference status",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
+    "deploy": "npm run typecheck && npm run build && firebase deploy --only hosting",
     "preview": "vite preview"
   },
   "dependencies": {
