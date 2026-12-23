@@ -19,6 +19,7 @@ import { Status } from '../city/city.js';
 import { GameState, Weapons } from '../game-components.js';
 import * as Arsenal from './arsenal.js';
 import { DestructionSystem, type Hit, makeHit } from './destruction.js';
+import { Eyes } from './eyes.js';
 import { flatSpread, PlayerSystem } from './player.js';
 
 const ROCKET_SPEED = 52;
@@ -71,6 +72,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
   private drum!: Mesh;
   private warhead!: Mesh;
   private needle!: Mesh;
+  private eyes!: Eyes;
   private cylinder!: Mesh;
   private button!: Mesh;
   private reel!: Mesh;
@@ -100,9 +102,14 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     const part = (geometry: BufferGeometry, parent?: Object3D, x = 0, y = 0, z = 0): Mesh => this.inked(geometry, parent, x, y, z);
     this.launcher.name = 'launcher';
     part(Arsenal.launcher(), this.bazooka);
-    this.drum = part(Arsenal.drum(), this.bazooka, 0, -0.13, -0.19);
+    this.drum = part(Arsenal.drum(), this.bazooka, 0, -0.172, -0.19);
     this.warhead = part(Arsenal.warhead(), this.bazooka, 0, 0, -0.2);
-    this.needle = part(Arsenal.needle(), this.bazooka, -0.088, 0.066, 0.038);
+    const { x, y, z, tilt, size } = Arsenal.GAUGE;
+    const lift = 0.0135 * size;
+    this.needle = part(Arsenal.needle(), this.bazooka, x, y - Math.sin(tilt) * lift, z + Math.cos(tilt) * lift);
+    this.needle.scale.setScalar(size);
+    this.needle.rotation.x = tilt;
+    this.eyes = new Eyes(this.bazooka, this.destruction.comic, this.destruction.outline);
     part(Arsenal.thrower(), this.thrower);
     this.cylinder = part(Arsenal.cylinder(), this.thrower, 0, 0.02, -0.035);
     this.button = part(Arsenal.button(), this.thrower, 0, 0.142, 0.1);
@@ -259,6 +266,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     slot.mesh.visible = true;
     this.cooldown = charge ? 0.22 : RELOAD;
     this.kick = charge ? 0.5 : 1;
+    if (!charge) this.eyes.startle();
     this.turn += charge ? Math.PI / 3 : (Math.PI * 2) / 5;
     this.destruction.audio.play(charge ? 'zip' : 'launch', from.x, from.y, from.z, charge ? 0.6 : 1.1);
     this.body.pulse('right', charge ? 0.4 : 1, charge ? 40 : 110);
@@ -374,6 +382,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     this.warhead.visible = ready > 0.3;
     this.warhead.position.z = -0.2 + 0.16 * (1 - Math.min(1, (ready - 0.3) / 0.5)) ** 2;
     this.needle.rotation.z = 1.9 - 3.8 * ready;
+    if (rocket) this.eyes.update(dt, this.body.viewer.getWorldPosition(tmp));
     this.drum.rotation.z = this.spin;
     this.cylinder.rotation.z = this.spin;
     this.button.position.y = armed > 0 ? 0.142 : 0.13;
@@ -545,7 +554,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     g.fillStyle = INK;
     g.fillRect(0, 288, W, 8);
     const line = notice ? `${notice}: flattened!` : hold > 0 ? 'Rebuilding...' : strained ? "It's giving way!"
-      : armed > 0 ? 'Right grip: detonate' : 'Hold X: rebuild';
+      : armed > 0 ? 'Grab to detonate' : 'Hold X: rebuild';
     text(line, 28, 352, 46, notice || strained ? '#ffffff' : INK);
     g.lineWidth = 16;
     g.strokeStyle = INK;

@@ -1,18 +1,19 @@
 import {
+  BackSide,
   createSystem,
   CylinderGeometry,
-  DoubleSide,
-  Float32BufferAttribute,
   InputComponent,
   Mesh,
   MeshBasicMaterial,
   type Object3D,
   Quaternion,
-  RingGeometry,
+  ShaderMaterial,
+  SphereGeometry,
   Vector3,
   VisibilityState,
 } from '@iwsdk/core';
 import { Kind, Status } from '../city/city.js';
+import { EDGE, SKYLINE } from '../city/scenery.js';
 import { DestructionSystem, groundAt, type Hit, makeHit } from './destruction.js';
 
 const RADIUS = 0.32;
@@ -20,10 +21,14 @@ const STEP = 0.5;
 const WALK = 4.2;
 const RUN = 7.5;
 const GRAVITY = 14;
-const ROPE = 65;
+const ROPE = 95;
+/** Rope pull in m/s^2, and the fastest you can travel on it. */
+const REEL_FORCE = 55;
+const TOP_SPEED = 28;
+/** You swing at reduced weight: long arcs without scraping the street. */
+const SWING_GRAVITY = 7;
 const SNAP = Math.PI / 6;
 const FLAT_EYE = 1.68;
-const LIMIT = 58;
 
 const headPos = new Vector3();
 const fwd = new Vector3();
@@ -71,8 +76,10 @@ export class PlayerSystem extends createSystem({}) {
   /** Where the rope pulls to: the anchor, or standing room above it on a roof edge. */
   private readonly goal = new Vector3();
   private ledge = false;
+  private readonly probe = new Vector3();
   private rope!: Mesh;
   private vignette!: Mesh;
+  private readonly shade = { value: 0 };
   private shake = 0;
   private comfort = 0;
 
@@ -94,21 +101,38 @@ export class PlayerSystem extends createSystem({}) {
     this.world.createTransformEntity(this.rope, { persistent: true });
 
     // Darkens the edge of view during fast travel to reduce motion sickness.
-    const ring = new RingGeometry(0.13, 1.4, 40, 2);
-    const p = ring.getAttribute('position');
-    const colors: number[] = [];
-    for (let i = 0; i < p.count; i++) {
-      colors.push(0, 0, 0, Math.hypot(p.getX(i), p.getY(i)) < 0.14 ? 0 : 1);
-    }
-    ring.setAttribute('color', new Float32BufferAttribute(colors, 4));
-    this.vignette = new Mesh(ring, new MeshBasicMaterial({
-      vertexColors: true, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: DoubleSide,
+    // Worked out per pixel from the angle off each eye's own centre line. A
+    // real ring in front of the face shows its facets, and shows them in a
+    // different place to each eye.
+    this.vignette = new Mesh(new SphereGeometry(1, 24, 16), new ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false, side: BackSide,
+      uniforms: { uAmount: this.shade },
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float uAmount;
+        varying vec3 vDir;
+        void main() {
+          float off = acos(clamp(-normalize(vDir).z, -1.0, 1.0));
+          float a = smoothstep(0.56, 1.02, off) * uAmount;
+          // Fine noise hides the banding a smooth dark gradient would show.
+          a += (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584)))) - 0.5) / 128.0 * step(0.004, a);
+          gl_FragColor = vec4(0.03, 0.015, 0.06, a);
+        }`,
     }));
     this.vignette.name = 'comfort-vignette';
-    this.vignette.position.z = -0.2;
+    this.vignette.frustumCulled = false;
     this.vignette.renderOrder = 100;
     this.vignette.visible = false;
     this.player.head.add(this.vignette);
+
+    // Three.js asks headsets to draw the edge of view at low resolution. Ink
+    // lines and dots are sized in screen pixels, so they jump where that starts.
+    this.renderer.xr.setFoveation(0);
 
     this.bindDesktop();
     this.cleanupFuncs.push(this.visibilityState.subscribe((v) => {
@@ -284,20 +308,22 @@ export class PlayerSystem extends createSystem({}) {
     right.crossVectors(fwd, UP);
 
     // --- grapple
-    if (grapple && !this.roped) {
-      if (this.city.raycast(aimFrom.x, aimFrom.y, aimFrom.z, aim.x, aim.y, aim.z, ROPE, this.hit) && this.hit.distance > 2) {
-        this.roped = true;
-        this.cast = 0;
-        this.anchor.set(this.hit.x, this.hit.y, this.hit.z);
-        this.anchorPiece = this.hit.piece;
-        this.findLedge();
-        this.city.audio.play('zip', headPos.x, headPos.y, headPos.z, 0.9);
-        this.pulse('left', 0.7, 50);
-      }
+    if (grapple && !this.roped && this.findHook()) {
+      this.roped = true;
+      this.cast = 0;
+      this.anchor.set(this.hit.x, this.hit.y, this.hit.z);
+      this.anchorPiece = this.hit.piece;
+      this.findLedge();
+      // Off your feet at once, or the rope drags you along the road.
+      if (this.grounded) this.vel.y = Math.max(this.vel.y, 5);
+      this.city.audio.play('zip', headPos.x, headPos.y, headPos.z, 0.9);
+      this.pulse('left', 0.7, 50);
     }
     if (this.roped && (!grapple || (this.anchorPiece >= 0 && this.city.city.status[this.anchorPiece] !== Status.Intact))) {
       // Rope lets go when you do, or when what it held onto breaks away.
       this.roped = false;
+      // Let go on the way up and the swing throws you onwards.
+      if (this.vel.y > 1 && this.vel.lengthSq() > 64) this.vel.y += 3.5;
     }
 
     const feet = this.player.position.y;
@@ -310,18 +336,33 @@ export class PlayerSystem extends createSystem({}) {
       if (this.ledge) tmp.y += headPos.y - feet + 0.3;
       tmp.sub(headPos);
       const dist = tmp.length();
+      let weight = SWING_GRAVITY;
       if (dist > 1.1) {
         tmp.divideScalar(dist);
-        const pull = 34 * dt;
-        this.vel.x += tmp.x * pull;
-        this.vel.y += (tmp.y * 40 + 3) * dt;
-        this.vel.z += tmp.z * pull;
+        const inward = this.vel.dot(tmp);
+        // A level rope hauls you in fast; one overhead lets you swing underneath it.
+        const lift = Math.max(0, tmp.y);
+        // The faster you already cross the rope, the less it reels: a haul turns into a swing.
+        const across = Math.sqrt(Math.max(0, this.vel.lengthSq() - inward * inward));
+        const ease = this.ledge ? 1 : 1 - 0.75 * Math.min(1, across / 13);
+        const want = Math.min((18 - 9 * lift * lift) * ease, 3 + dist * 1.6);
+        const close = dist < (this.ledge ? 12 : 4);
+        let change = Math.min(want - inward, REEL_FORCE * dt);
+        if (change < 0) change = close ? Math.max(change, -REEL_FORCE * dt) : 0;
+        if (close) {
+          // Line up for the landing: lose the sideways swing, keep the approach.
+          const keep = Math.exp(-5 * dt);
+          this.vel.multiplyScalar(keep).addScaledVector(tmp, inward * (1 - keep));
+          weight = 0;
+        }
+        this.vel.addScaledVector(tmp, change);
       } else {
         this.vel.multiplyScalar(Math.exp(-8 * dt));
+        weight = 0;
       }
-      this.vel.multiplyScalar(Math.exp(-1.1 * dt));
       const v = this.vel.length();
-      if (v > 19) this.vel.multiplyScalar(19 / v);
+      if (v > TOP_SPEED) this.vel.multiplyScalar(TOP_SPEED / v);
+      this.vel.y -= weight * dt;
       this.grounded = false;
     }
     if (this.grounded) {
@@ -333,11 +374,16 @@ export class PlayerSystem extends createSystem({}) {
         this.grounded = false;
       }
     } else {
-      this.vel.y -= GRAVITY * dt;
-      if (mx !== 0 || mz !== 0) {
-        const k = 1 - Math.exp(-1.6 * dt);
-        this.vel.x += (wishX - this.vel.x) * k;
-        this.vel.z += (wishZ - this.vel.z) * k;
+      if (!this.roped) this.vel.y -= GRAVITY * dt;
+      const wish = Math.hypot(wishX, wishZ);
+      if (wish > 0) {
+        // Steer in the air without ever braking: holding the stick must not eat your swing.
+        const ux = wishX / wish;
+        const uz = wishZ / wish;
+        const add = Math.min(wish - (this.vel.x * ux + this.vel.z * uz), 0);
+        const push = add < 0 ? 5 * dt * (this.roped ? 1 : 0.5) : 16 * dt;
+        this.vel.x += ux * push;
+        this.vel.z += uz * push;
       }
     }
 
@@ -384,8 +430,33 @@ export class PlayerSystem extends createSystem({}) {
         if (this.vel.z * dz < 0) this.vel.z = 0;
       }
     }
-    bx = Math.max(-LIMIT, Math.min(LIMIT, bx));
-    bz = Math.max(-LIMIT, Math.min(LIMIT, bz));
+    // The outer city: same rules, but nothing there ever breaks.
+    if (Math.max(Math.abs(bx), Math.abs(bz)) > 50) {
+      for (let i = 0; i < SKYLINE.length; i++) {
+        const t = SKYLINE[i];
+        const dx = bx - t[0];
+        const dz = bz - t[2];
+        const ox = t[3] + RADIUS - Math.abs(dx);
+        if (ox <= 0) continue;
+        const oz = t[5] + RADIUS - Math.abs(dz);
+        if (oz <= 0) continue;
+        const top = t[1] + t[4];
+        if (top <= feet + climb) {
+          if (top > floor && this.vel.y < 4) floor = top;
+          continue;
+        }
+        if (t[1] - t[4] >= y + tall) continue;
+        if (ox < oz) {
+          bx += Math.sign(dx) * ox;
+          if (this.vel.x * dx < 0) this.vel.x = 0;
+        } else {
+          bz += Math.sign(dz) * oz;
+          if (this.vel.z * dz < 0) this.vel.z = 0;
+        }
+      }
+    }
+    bx = Math.max(-EDGE, Math.min(EDGE, bx));
+    bz = Math.max(-EDGE, Math.min(EDGE, bz));
 
     if (y <= floor) {
       if (this.vel.y < -9) {
@@ -411,13 +482,30 @@ export class PlayerSystem extends createSystem({}) {
     this.drawRope(viewer, dt);
     if (this.immersive) {
       const v = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
-      const want = Math.min(0.92, Math.max(0, (v - 3) / 9));
+      const want = Math.min(0.9, Math.max(0, (v - 5) / 12));
       this.comfort += (want - this.comfort) * (1 - Math.exp(-7 * dt));
     } else {
       this.comfort = 0;
     }
     this.vignette.visible = this.comfort > 0.02;
-    (this.vignette.material as MeshBasicMaterial).opacity = this.comfort;
+    this.shade.value = this.comfort;
+  }
+
+  /** Look along the aim, then a few degrees around it: a near miss at 80 m should still catch. */
+  private findHook(): boolean {
+    const cast = (dir: Vector3) =>
+      this.city.raycast(aimFrom.x, aimFrom.y, aimFrom.z, dir.x, dir.y, dir.z, ROPE, this.hit) && this.hit.distance > 2 && this.hit.ny < 0.9;
+    if (this.city.raycast(aimFrom.x, aimFrom.y, aimFrom.z, aim.x, aim.y, aim.z, ROPE, this.hit)) return this.hit.distance > 2;
+    if (aim.y < 0) return false;
+    right.crossVectors(aim, UP).normalize();
+    tmp.crossVectors(right, aim);
+    for (let i = 0; i < 12; i++) {
+      const a = (i % 6) * (Math.PI / 3) - Math.PI / 2;
+      const spread = i < 6 ? 0.045 : 0.09;
+      this.probe.copy(aim).addScaledVector(right, Math.cos(a) * spread).addScaledVector(tmp, Math.sin(a) * spread).normalize();
+      if (cast(this.probe)) return true;
+    }
+    return false;
   }
 
   /** Hooking just under a roof edge should land you on the roof, not leave you hanging below it. */
@@ -445,6 +533,15 @@ export class PlayerSystem extends createSystem({}) {
         this.goal.z = Math.max(c.z[id] - inZ, Math.min(c.z[id] + inZ, h.z));
       }
       if (gapX < 0.3 && gapZ < 0.3) edge = Math.max(edge, top);
+    }
+    for (let i = 0; h.tower >= 0 && i < SKYLINE.length; i++) {
+      const t = SKYLINE[i];
+      const top = t[1] + t[4];
+      if (top < roof || top > h.y + 3.2 || t[3] < 2 || t[5] < 2) continue;
+      if (Math.abs(h.x - t[0]) - t[3] > 1.2 || Math.abs(h.z - t[2]) - t[5] > 1.2) continue;
+      roof = edge = top;
+      this.goal.x = Math.max(t[0] - t[3] + 1.1, Math.min(t[0] + t[3] - 1.1, h.x));
+      this.goal.z = Math.max(t[2] - t[5] + 1.1, Math.min(t[2] + t[5] - 1.1, h.z));
     }
     // Below the top storey the rope just pulls to where it hooked.
     if (roof < h.y - 1.5 || roof > h.y + 3.2) {

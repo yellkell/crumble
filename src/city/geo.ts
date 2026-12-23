@@ -30,6 +30,8 @@ export const S = {
   Asphalt: 4,
   Smooth: 5,
   Paint: 6,
+  /** Painted on top of something else: shaded like it, but left out of outline shells. */
+  Decal: 6.2,
   Metal: 7,
   Paving: 8,
   Pane: 9,
@@ -703,7 +705,8 @@ export function makeHull(source: BufferGeometry): BufferGeometry {
   const kind = source.getAttribute('aKind');
   const tri: number[] = [];
   for (let i = 0; i < idx.count; i += 3) {
-    if (kind && Math.abs(kind.getX(idx.getX(i)) - S.Letter) < 0.05) continue;
+    const k = kind ? kind.getX(idx.getX(i)) : 0;
+    if (Math.abs(k - S.Letter) < 0.05 || Math.abs(k - S.Decal) < 0.05) continue;
     const [a, b, c] = [remap[idx.getX(i)], remap[idx.getX(i + 1)], remap[idx.getX(i + 2)]];
     if (a !== b && b !== c && a !== c) tri.push(a, b, c);
   }

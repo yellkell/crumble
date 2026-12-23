@@ -199,6 +199,8 @@ export class City {
       }
       mesh.receiveShadow = !glass;
       if (glass) mesh.renderOrder = 2;
+      // Rooms after the walls that mostly hide them.
+      if (b.def.shadow === false) mesh.renderOrder = 0.5;
       mesh.setColorAt(0, tint.setHex(0xffffff));
       mesh.instanceMatrix.array.fill(0);
       b.mesh = mesh;

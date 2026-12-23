@@ -18,7 +18,7 @@ import {
 import { type Building, buildCity, City, GROUND_Y, Kind, Status } from '../city/city.js';
 import { makeComicMaterial, makeGlassMaterial, makeHullMaterial, setPen } from '../city/comic.js';
 import { makeNoiseTexture } from '../city/noise.js';
-import { buildBackdrop, buildClouds, buildMarkings, buildSky, buildStreets, buildSun, ROAD } from '../city/scenery.js';
+import { buildBackdrop, buildClouds, buildMarkings, buildSky, buildStreets, buildSun, ROAD, SKYLINE } from '../city/scenery.js';
 import { clusterKey, effectiveCapacity, findUnsupported, solveLoads } from '../city/structure.js';
 import { STOREY } from '../city/kit.js';
 import { Audio } from '../fx/audio.js';
@@ -77,6 +77,8 @@ export interface Hit {
   nz: number;
   piece: number;
   body: number;
+  /** Box of the outer city, or -1. */
+  tower: number;
 }
 
 const m1 = new Matrix4();
@@ -173,6 +175,7 @@ export class DestructionSystem extends createSystem({
     out.distance = max;
     out.piece = -1;
     out.body = -1;
+    out.tower = -1;
     let found = false;
     for (let id = 0; id < c.count; id++) {
       if (c.status[id] !== Status.Intact) continue;
@@ -197,6 +200,16 @@ export class DestructionSystem extends createSystem({
       out.piece = id;
       setNormal(out, axis, dx, dy, dz);
     }
+    for (let i = 0; i < SKYLINE.length; i++) {
+      const t = SKYLINE[i];
+      const axis = slabTest(ox - t[0], oy - t[1], oz - t[2], dx, dy, dz, t[3], t[4], t[5], out.distance);
+      if (axis < 0) continue;
+      found = true;
+      out.distance = hitT;
+      out.piece = -1;
+      out.tower = i;
+      setNormal(out, axis, dx, dy, dz);
+    }
     for (const b of this.bodies) {
       if (!b.live) continue;
       const r = b.hx + b.hy + b.hz;
@@ -211,7 +224,7 @@ export class DestructionSystem extends createSystem({
       if (axis < 0) continue;
       found = true;
       out.distance = hitT;
-      out.piece = -1;
+      out.piece = out.tower = -1;
       out.body = b.slot;
       setNormal(out, axis, v2.x, v2.y, v2.z);
       v1.set(out.nx, out.ny, out.nz).applyQuaternion(b.obj.quaternion);
@@ -227,7 +240,7 @@ export class DestructionSystem extends createSystem({
       if (t > 0 && t < out.distance) {
         found = true;
         out.distance = t;
-        out.piece = out.body = -1;
+        out.piece = out.body = out.tower = -1;
         out.nx = out.nz = 0;
         out.ny = 1;
       }
@@ -975,5 +988,5 @@ function setNormal(out: Hit, axis: number, dx: number, dy: number, dz: number): 
 }
 
 export function makeHit(): Hit {
-  return { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, piece: -1, body: -1 };
+  return { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, piece: -1, body: -1, tower: -1 };
 }

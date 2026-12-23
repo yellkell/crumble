@@ -39,6 +39,11 @@ Every push to `main` builds the game and publishes it to GitHub Pages
 | Jump          | A                 | Space            |
 | Rebuild       | Hold X            | Hold R           |
 
+**Swinging:** the grapple reaches 95 m and holds onto any building, including the
+outer city, which never breaks. Hook near a roof edge to land on the roof. Hook
+higher up a wall and off to one side to swing past it, and let go on the way up
+to be thrown onwards.
+
 ## How the destruction works
 
 IWSDK's physics (Havok) allows one rigid body per entity, and a Quest cannot
@@ -75,6 +80,7 @@ draws everything:
 | Walking, jumping, grapple, comfort     | `src/systems/player.ts`      |
 | Weapon behaviour, wrist readout        | `src/systems/weapons.ts`     |
 | Weapon models                          | `src/systems/arsenal.ts`     |
+| The bazooka's eyes                     | `src/systems/eyes.ts`        |
 | BOOM! lettering                        | `src/fx/words.ts`            |
 | Fire, smoke, dust, sound               | `src/fx/`                    |
 
@@ -94,7 +100,15 @@ bash tests/run.sh live.mjs       # play the published site
 bash tests/run.sh tris.mjs       # triangles and draw calls
 bash tests/run.sh coplanar.mjs   # surfaces that would flicker
 bash tests/run.sh flicker.mjs && python tests/flicker.py   # flicker on screen (needs NumPy)
-bash tests/grapple.sh 0 20.6 -26.6   # grapple onto the hotel roof
+bash tests/grapple.sh 0 20.6 -26.6        # headset: grapple onto the hotel roof
+bash tests/grapple.sh -29.8 27.6 42.7     # headset: grapple onto an outer tower
+bash tests/run.sh swing.mjs      # swing through the outer city, simulated
+bash tests/run.sh towers.mjs     # views of the outer city
+bash tests/edges.sh              # comfort ring and charge gun, in a headset session
+bash tests/run.sh arms.mjs       # both guns from several sides
+bash tests/run.sh eyes.mjs       # the bazooka's eyes at rest and through a shot
+bash tests/run.sh dial.mjs       # gap between the bazooka and its dial
+bash tests/run.sh paint.mjs      # time to draw one frame on this computer
 ```
 
 ## Credits

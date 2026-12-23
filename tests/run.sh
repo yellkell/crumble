@@ -8,4 +8,4 @@ if d['ok']:
   r=d['data']['result']
   for x in (r if isinstance(r,list) else [r]): print(json.dumps(x))
 else: print(json.dumps(d)[:2500])"
-shift; [ -n "$1" ] && python tests/sheet.py "$@"
+shift; if [ -n "$1" ]; then python tests/sheet.py "$@"; fi

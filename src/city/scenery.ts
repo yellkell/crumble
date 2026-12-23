@@ -19,7 +19,7 @@ import { GeoBuilder, makeHull, S } from './geo.js';
 import { SUN_DIR } from './light.js';
 
 export const ROAD = 6;
-const FAR = 170;
+const FAR = 420;
 const CORNER = 2.2;
 const KERB = 0.3;
 
@@ -75,6 +75,7 @@ export function buildStreets(material: Material): Mesh {
   }
   const mesh = new Mesh(g.build(), material);
   mesh.name = 'streets';
+  mesh.renderOrder = 1;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -113,12 +114,22 @@ export function buildMarkings(material: Material): Mesh {
   const mesh = new Mesh(g.build(), material);
   mesh.name = 'markings';
   mesh.receiveShadow = true;
-  mesh.renderOrder = 1;
+  mesh.renderOrder = 2;
   return mesh;
 }
 
-/** Indestructible skyline that closes off the streets. */
+/** Boxes of the outer city: centre x y z, half extents x y z. You can hook, climb and stand on them. */
+export const SKYLINE: number[][] = [];
+/** Half width of the playable city. Every tower inside it is solid. */
+export const EDGE = 125;
+
+/** Indestructible outer city that closes off the streets. */
 export function buildBackdrop(material: Material): Mesh {
+  SKYLINE.length = 0;
+  let solid = true;
+  const fill = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+    if (solid) SKYLINE.push([x, y, z, w / 2, h / 2, d / 2]);
+  };
   const g = new GeoBuilder();
   const palette = [0x5fc8ff, 0xb48cff, 0xff8fbf, 0xffc94d, 0x5fe0c0, 0x7fa4ff, 0xff9a6a, 0xd6a8ff];
   let seed = 77;
@@ -135,6 +146,7 @@ export function buildBackdrop(material: Material): Mesh {
     const nh = Math.max(1, Math.round(h / ch)) * ch;
     const off = Math.floor(rnd() * 40);
     g.facade(nw, nh, nd, x, y0, z, color, kind, off * cw, off * ch);
+    fill(nw, nh, nd, x, y0 + nh / 2, z);
     return { nw, nd, top: y0 + nh };
   };
   const tower = (x: number, z: number, w: number, d: number, h: number) => {
@@ -142,35 +154,47 @@ export function buildBackdrop(material: Material): Mesh {
     const style = Math.floor(rnd() * 3);
     const base = 4.6;
     g.box(w + 0.8, base, d + 0.8, x, base / 2, z, 0xfff0cc);
+    fill(w + 0.8, base, d + 0.8, x, base / 2, z);
     let { nw, nd, top } = shaft(x, z, w, d, base, h, color, style);
     g.box(nw + 0.9, 0.8, nd + 0.9, x, top + 0.4, z, 0xfff0cc);
+    fill(nw + 0.9, 0.8, nd + 0.9, x, top + 0.4, z);
     top += 0.8;
     if (h > 26 && rnd() > 0.35) {
       const upper = shaft(x, z, w * 0.62, d * 0.62, top, h * 0.32, color, style);
       g.box(upper.nw + 0.7, 0.7, upper.nd + 0.7, x, upper.top + 0.35, z, 0xfff0cc);
+      fill(upper.nw + 0.7, 0.7, upper.nd + 0.7, x, upper.top + 0.35, z);
       top = upper.top + 0.7;
     }
     const roof = rnd();
     if (roof > 0.72) {
       g.lathe([[1.7, 0], [1.7, 3.4], [2.0, 3.4], [0, 5.2]], 14, x + 1.5, top + 1.4, z, 0xe88a3c, S.Smooth);
+      fill(3.2, 5.2, 3.2, x + 1.5, top + 2.6, z);
       for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) g.box(0.3, 1.6, 0.3, x + 1.5 + a, top + 0.7, z + b, 0x3a2f6e);
     } else if (roof > 0.4) {
-      g.box(nw * 0.34, 2.8, nd * 0.34, x + (rnd() - 0.5) * nw * 0.3, top + 1.4, z, 0xe3dcf5);
+      const hut = x + (rnd() - 0.5) * nw * 0.3;
+      g.box(nw * 0.34, 2.8, nd * 0.34, hut, top + 1.4, z, 0xe3dcf5);
+      fill(nw * 0.34, 2.8, nd * 0.34, hut, top + 1.4, z);
     }
     if (roof < 0.3 && h > 24) g.box(0.4, 11, 0.4, x, top + 5.5, z, 0x3a2f6e, S.Smooth).box(1.6, 0.3, 0.3, x, top + 8, z, 0x3a2f6e, S.Smooth);
   };
-  for (let ring = 0; ring < 3; ring++) {
-    for (let i = -7; i <= 7; i++) {
-      for (let j = -7; j <= 7; j++) {
+  // Four solid rings to swing through, then one more so the roofs never look out on nothing.
+  for (let ring = 0; ring < 5; ring++) {
+    solid = ring < 4;
+    const size = Math.min(ring, 2);
+    for (let i = -8; i <= 8; i++) {
+      for (let j = -8; j <= 8; j++) {
         const r = Math.max(Math.abs(i), Math.abs(j));
         if (r !== 4 + ring) continue;
         const x = i * 17 + (rnd() - 0.5) * 3;
         const z = j * 17 + (rnd() - 0.5) * 3;
         if (Math.abs(x) < 15 || Math.abs(z) < 15) continue;
-        tower(x, z, 12 + rnd() * 3, 12 + rnd() * 3, 13 + ring * 11 + rnd() * (18 + ring * 16));
+        // Room for the towers that cap the streets.
+        if (ring > 2 && Math.min(Math.abs(x), Math.abs(z)) < 28) continue;
+        tower(x, z, 12 + rnd() * 3, 12 + rnd() * 3, 13 + size * 11 + rnd() * (18 + size * 16));
       }
     }
   }
+  solid = true;
   // Cap the four street ends so the view never runs out to a bare horizon.
   for (const s of [-1, 1]) {
     tower(s * 118, 0, 16, 34, 34);
@@ -178,6 +202,7 @@ export function buildBackdrop(material: Material): Mesh {
   }
   const mesh = new Mesh(g.build(), material);
   mesh.name = 'backdrop';
+  mesh.renderOrder = 3;
   return mesh;
 }
 
@@ -232,7 +257,8 @@ export function buildSky(): Mesh {
   // Upper hemisphere only; the ground hides the rest.
   const mesh = new Mesh(new SphereGeometry(480, 48, 16, 0, Math.PI * 2, 0, Math.PI / 2 + 0.1), mat);
   mesh.name = 'sky';
-  mesh.renderOrder = -10;
+  // Last of the solid things, so it is only worked out where nothing covers it.
+  mesh.renderOrder = 5;
   return mesh;
 }
 
@@ -266,6 +292,7 @@ export function buildClouds(material: Material, outline: Material): Group {
   const hull = new InstancedMesh(makeHull(geo), outline, spots.length);
   hull.instanceMatrix = mesh.instanceMatrix;
   mesh.name = 'clouds';
+  mesh.renderOrder = hull.renderOrder = 4;
   hull.name = 'ink-clouds';
   mesh.frustumCulled = hull.frustumCulled = false;
   const group = new Group();
