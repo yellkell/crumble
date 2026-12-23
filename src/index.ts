@@ -1,3 +1,4 @@
+import '@fontsource/bangers/latin-400.css';
 import { World } from '@iwsdk/core';
 import projectOptions from 'virtual:iwsdk-project';
 import { DestructionSystem } from './systems/destruction.js';

@@ -1,30 +1,26 @@
 import {
-  BoxGeometry,
+  CanvasTexture,
   Color,
-  CustomBlending,
-  AddEquation,
-  DataTexture,
   DynamicDrawUsage,
   type Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   InstancedMesh,
-  LinearFilter,
   LinearMipmapLinearFilter,
+  type Material,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
-  MeshLambertMaterial,
-  OneFactor,
-  OneMinusSrcAlphaFactor,
   PlaneGeometry,
   Quaternion,
-  RGBAFormat,
   ShaderMaterial,
+  SRGBColorSpace,
   TetrahedronGeometry,
-  UnsignedByteType,
   Vector3,
 } from '@iwsdk/core';
+import { DOTS, flashes, INK } from '../city/comic.js';
+import { GeoBuilder, S } from '../city/geo.js';
+import { BLASTS, BREAKS, CRASHES, type Word, Words } from './words.js';
 
 const m4 = new Matrix4();
 const v3 = new Vector3();
@@ -32,45 +28,14 @@ const s3 = new Vector3();
 const q4 = new Quaternion();
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
-/** 2x2 atlas of soft, lumpy puffs so billboards do not read as discs. */
-function puffAtlas(): DataTexture {
-  const tile = 64;
-  const size = tile * 2;
-  const data = new Uint8Array(size * size * 4);
-  for (let t = 0; t < 4; t++) {
-    const lumps = Array.from({ length: 9 }, () => {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * 0.46;
-      return [Math.cos(a) * r, Math.sin(a) * r, rand(0.26, 0.5)];
-    });
-    for (let y = 0; y < tile; y++) {
-      for (let x = 0; x < tile; x++) {
-        const u = (x + 0.5) / tile * 2 - 1;
-        const v = (y + 0.5) / tile * 2 - 1;
-        let d = 0;
-        for (const [lx, ly, lr] of lumps) {
-          const k = Math.max(0, 1 - Math.hypot(u - lx, v - ly) / lr);
-          d += k * k * 0.8;
-        }
-        const edge = Math.max(0, 1 - Math.hypot(u, v));
-        const a = Math.min(1, d) * Math.min(1, edge * 2.6);
-        const o = (((t >> 1) * tile + y) * size + (t & 1) * tile + x) * 4;
-        data[o] = data[o + 1] = data[o + 2] = 170 + 85 * Math.min(1, d * 0.8);
-        data[o + 3] = a * 255;
-      }
-    }
-  }
-  const tex = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType);
-  tex.magFilter = LinearFilter;
-  tex.minFilter = LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.needsUpdate = true;
-  return tex;
-}
+const enum P { Dust, Smoke, Fire, Spark, Star }
+/** Cut-out shapes the billboard shader can draw. */
+const enum Look { Puff, Flame, Star, Spark }
 
-const enum P { Dust, Smoke, Fire, Spark, Flash }
-
-/** CPU-simulated billboards (dust, smoke, fire) drawn in a single call. */
+/**
+ * Cartoon smoke, fire and bursts in a single draw call. Shapes are opaque
+ * cut-outs with an ink rim: no sorting, no see-through overdraw.
+ */
 class Billboards {
   readonly mesh: Mesh;
   private n = 0;
@@ -83,9 +48,8 @@ class Billboards {
   private readonly rot: Float32Array;
   private readonly spin: Float32Array;
   private readonly rgb: Float32Array;
-  private readonly alpha: Float32Array;
+  private readonly seed: Float32Array;
   private readonly type: Uint8Array;
-  private readonly variant: Uint8Array;
   private readonly aPos: InstancedBufferAttribute;
   private readonly aCol: InstancedBufferAttribute;
   private readonly aMisc: InstancedBufferAttribute;
@@ -101,9 +65,8 @@ class Billboards {
     this.rot = new Float32Array(max);
     this.spin = new Float32Array(max);
     this.rgb = new Float32Array(max * 3);
-    this.alpha = new Float32Array(max);
+    this.seed = new Float32Array(max);
     this.type = new Uint8Array(max);
-    this.variant = new Uint8Array(max);
     const plane = new PlaneGeometry(1, 1);
     this.geo = new InstancedBufferGeometry();
     this.geo.setIndex(plane.index);
@@ -115,20 +78,18 @@ class Billboards {
       return a;
     };
     this.geo.setAttribute('aPos', (this.aPos = attr(4)));
-    this.geo.setAttribute('aCol', (this.aCol = attr(4)));
+    this.geo.setAttribute('aCol', (this.aCol = attr(3)));
     this.geo.setAttribute('aMisc', (this.aMisc = attr(3)));
     this.geo.instanceCount = 0;
     const mat = new ShaderMaterial({
-      uniforms: { uTex: { value: puffAtlas() } },
-      transparent: true,
-      depthWrite: false,
-      blending: CustomBlending,
-      blendEquation: AddEquation,
-      blendSrc: OneFactor,
-      blendDst: OneMinusSrcAlphaFactor,
+      // Smooth rims without blending, so the puffs still need no sorting.
+      alphaToCoverage: true,
+      uniforms: { uInk: { value: new Color(INK) } },
       vertexShader: /* glsl */ `
-        attribute vec4 aPos; attribute vec4 aCol; attribute vec3 aMisc;
-        varying vec2 vUv; varying vec4 vCol; varying float vAdd; varying float vLit; varying float vHot;
+        attribute vec4 aPos; attribute vec3 aCol; attribute vec3 aMisc;
+        varying vec2 vQ; varying vec2 vFlat; varying float vDist;
+        // Per-puff values: interpolating the seed would add noise that the hash blows up into speckle.
+        flat varying vec3 vCol; flat varying vec2 vLook; flat varying float vSize;
         void main() {
           // World-up billboards: rolling your head must not roll the smoke.
           vec3 cam = -transpose(mat3(viewMatrix)) * viewMatrix[3].xyz;
@@ -137,44 +98,76 @@ class Billboards {
           vec3 fwd = to / max(dist, 0.001);
           vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd) + vec3(1e-5, 0.0, 0.0));
           vec3 up = cross(fwd, right);
+          // Shrink puffs that would otherwise fill the view.
+          float size = min(aPos.w, dist * 0.6) * smoothstep(0.35, 1.2, dist);
           float s = sin(aMisc.x), c = cos(aMisc.x);
-          vec2 q = mat2(c, s, -s, c) * position.xy * aPos.w;
+          vQ = position.xy * 2.0;
+          vFlat = mat2(c, s, -s, c) * vQ;
+          vec2 q = vFlat * 0.5 * size;
           vCol = aCol;
-          // Fade out puffs that would otherwise fill the view.
-          vCol.a *= smoothstep(0.3, 0.3 + aPos.w * 0.55, dist);
-          // Cheap volume: sunlit crown, shaded belly.
-          vHot = step(3.5, aMisc.z);
-          float tile = aMisc.z - 4.0 * vHot;
-          vLit = mix(0.62 + 0.62 * (q.y / max(aPos.w, 0.001) + 0.5), 1.0, vHot);
-          vAdd = aMisc.y;
-          vUv = (uv + vec2(mod(tile, 2.0), floor(tile / 2.0))) * 0.5;
+          vLook = aMisc.yz;
+          vSize = size;
+          vDist = dist;
           gl_Position = projectionMatrix * viewMatrix * vec4(aPos.xyz + right * q.x + up * q.y, 1.0);
+          // One depth for the whole puff: they stack like paper instead of slicing into each other.
+          vec4 mid = projectionMatrix * viewMatrix * vec4(aPos.xyz, 1.0);
+          if (mid.w > 0.05) gl_Position.z = mid.z / mid.w * gl_Position.w;
         }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D uTex;
-        varying vec2 vUv; varying vec4 vCol; varying float vAdd; varying float vLit; varying float vHot;
+        uniform vec3 uInk;
+        varying vec2 vQ; varying vec2 vFlat; varying float vDist;
+        // Per-puff values: interpolating the seed would add noise that the hash blows up into speckle.
+        flat varying vec3 vCol; flat varying vec2 vLook; flat varying float vSize;
+        ${DOTS}
         void main() {
-          vec4 t = texture2D(uTex, vUv);
-          float a = t.a * vCol.a;
-          if (a < 0.004) discard;
-          gl_FragColor = vec4(vCol.rgb * t.r * vLit, 1.0);
-          #include <tonemapping_fragment>
+          float look = vLook.x;
+          float r = length(vQ);
+          float a = atan(vQ.y, vQ.x) / 6.28318 + 0.5;
+          float rim;
+          if (look < 0.5) {
+            // Ring of seven lobes, each a slightly different size.
+            float k = a * 7.0;
+            float id = floor(k);
+            float lobe = (fract(k) - 0.5) * 0.8976;
+            float big = 0.30 + 0.08 * fract(sin(id * 12.9 + vLook.y * 78.2) * 43758.5);
+            rim = 0.60 * cos(lobe) + sqrt(max(big * big - 0.36 * sin(lobe) * sin(lobe), 0.0));
+          } else {
+            // Spikes of uneven length.
+            float n = look < 1.5 ? 9.0 : look < 2.5 ? 13.0 : 4.0;
+            float k = a * n;
+            float id = floor(k);
+            float tip = 0.74 + 0.26 * fract(sin(id * 12.9 + vLook.y * 78.2) * 43758.5);
+            float inner = look < 1.5 ? 0.60 : look < 2.5 ? 0.50 : 0.26;
+            rim = mix(tip, inner, abs(fract(k) - 0.5) * 2.0);
+          }
+          float gap = rim - r;
+          float px = fwidth(r) * 0.6;
+          float solid = clamp(gap / max(px * 1.6, 1e-5) + 0.5, 0.0, 1.0);
+          if (solid < 0.02) discard;
+          // Ink rim: pen width in the puff's own units, never more than a third of it.
+          float line = min(0.0082 * vDist / max(vSize, 0.01), 0.26);
+          vec3 c = vCol;
+          if (look < 0.5) {
+            float cover = clamp(0.45 - vFlat.y * 0.75 + vFlat.x * -0.35, 0.0, 0.85);
+            c = mix(c, c * vec3(0.52, 0.44, 0.78), dots(vFlat * vSize * 0.5, 0.0125 * vDist, cover));
+          } else if (look < 1.5) {
+            c = r < rim * 0.42 ? vec3(1.0, 0.96, 0.55) : r < rim * 0.7 ? mix(vCol, vec3(1.0, 0.7, 0.02), 0.55) : vCol;
+          } else if (look < 2.5) {
+            float f = r / rim;
+            c = f < 0.4 ? vec3(1.0) : f < 0.62 ? vec3(1.0, 0.8, 0.05) : f < 0.82 ? vec3(1.0, 0.32, 0.02) : vec3(0.8, 0.03, 0.05);
+          }
+          gl_FragColor = vec4(mix(c, uInk, 1.0 - smoothstep(line - px, line + px, gap)), solid);
           #include <colorspace_fragment>
-          // Fire is authored in display colours: tone mapping would bleach it.
-          vec3 hot = mix(vCol.rgb * vec3(0.95, 0.7, 0.5), vCol.rgb, smoothstep(0.25, 0.9, t.a));
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, hot, vHot);
-          gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - vAdd));
         }`,
     });
     this.mesh = new Mesh(this.geo, mat);
     this.mesh.name = 'billboards';
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 5;
   }
 
   spawn(
     type: P, x: number, y: number, z: number, vx: number, vy: number, vz: number,
-    span: number, size: number, grow: number, r: number, g: number, b: number, a: number,
+    span: number, size: number, grow: number, r: number, g: number, b: number,
   ): void {
     // When full, overwrite a random old puff instead of dropping the new one.
     const i = this.n < this.max ? this.n++ : (Math.random() * this.max) | 0;
@@ -187,9 +180,8 @@ class Billboards {
     this.rot[i] = Math.random() * 6.28;
     this.spin[i] = rand(-0.35, 0.35);
     this.rgb.set([r, g, b], i * 3);
-    this.alpha[i] = a;
+    this.seed[i] = Math.random();
     this.type[i] = type;
-    this.variant[i] = (Math.random() * 4) | 0;
   }
 
   private move(from: number, to: number): void {
@@ -198,9 +190,8 @@ class Billboards {
       this.vel[to * 3 + k] = this.vel[from * 3 + k];
       this.rgb[to * 3 + k] = this.rgb[from * 3 + k];
     }
-    for (const a of [this.life, this.span, this.size, this.grow, this.rot, this.spin, this.alpha]) a[to] = a[from];
+    for (const a of [this.life, this.span, this.size, this.grow, this.rot, this.spin, this.seed]) a[to] = a[from];
     this.type[to] = this.type[from];
-    this.variant[to] = this.variant[from];
   }
 
   update(dt: number): void {
@@ -226,31 +217,32 @@ class Billboards {
       for (let k = 0; k < 3; k++) this.px[o + k] += this.vel[o + k] * dt;
       if (this.px[o + 1] < 0.1) this.px[o + 1] = 0.1;
       this.rot[i] += this.spin[i] * dt;
-      const size = this.size[i] + this.grow[i] * (1 - Math.exp(-3 * t)) * 1.05;
-      let fade = Math.min(1, t * 9) * (1 - t);
-      let add = 0;
-      let heat = 1;
-      const hot = type >= P.Fire;
+      // Puffs pop up, billow, then shrink to nothing: cut-outs cannot fade.
+      const full = this.size[i] + this.grow[i] * (1 - Math.exp(-3 * t)) * 1.05;
+      let look = Look.Puff;
+      let k = Math.min(1, t * 10) * (1 - Math.max(0, (t - 0.45) / 0.55) ** 2);
+      let cool = 1;
       if (type === P.Fire) {
-        // Yellow, then orange, then a sooty red that hands over to the smoke.
-        add = 0.45 * (1 - t);
-        heat = 1 - t * 0.62;
-        fade = Math.min(1, t * 20) * (1 - t * t);
-      } else if (type === P.Spark || type === P.Flash) {
-        add = 1;
-        fade = (1 - t) * (1 - t);
+        look = Look.Flame;
+        k = Math.min(1, t * 14) * (1 - t * t);
+        cool = 1 - 0.75 * t;
+      } else if (type === P.Star) {
+        look = Look.Star;
+        k = t < 0.3 ? 0.35 + (t / 0.3) * 0.75 : 1.1 - ((t - 0.3) / 0.7) ** 3 * 1.1;
+      } else if (type === P.Spark) {
+        look = Look.Spark;
+        k = 1 - t;
       }
       pos[i * 4] = this.px[o];
       pos[i * 4 + 1] = this.px[o + 1];
       pos[i * 4 + 2] = this.px[o + 2];
-      pos[i * 4 + 3] = size;
-      col[i * 4] = this.rgb[o] * (type === P.Fire ? 1 - 0.45 * t * t : 1);
-      col[i * 4 + 1] = this.rgb[o + 1] * heat;
-      col[i * 4 + 2] = this.rgb[o + 2] * heat * heat;
-      col[i * 4 + 3] = this.alpha[i] * fade;
-      misc[i * 3] = this.rot[i];
-      misc[i * 3 + 1] = add;
-      misc[i * 3 + 2] = this.variant[i] + (hot ? 4 : 0);
+      pos[i * 4 + 3] = full * k;
+      col[o] = this.rgb[o];
+      col[o + 1] = this.rgb[o + 1] * cool;
+      col[o + 2] = this.rgb[o + 2] * cool;
+      misc[o] = this.rot[i];
+      misc[o + 1] = look;
+      misc[o + 2] = this.seed[i];
     }
     this.geo.instanceCount = this.n;
     if (this.n > 0) {
@@ -278,11 +270,11 @@ class Shards {
   private next = 0;
   private live = 0;
 
-  constructor(readonly max: number, glass: boolean) {
-    const mat = glass
-      ? new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 })
-      : new MeshLambertMaterial({ color: 0xffffff });
-    this.mesh = new InstancedMesh(glass ? new TetrahedronGeometry(0.5) : new BoxGeometry(1, 0.7, 0.8), mat, max);
+  constructor(readonly max: number, glass: boolean, material: Material) {
+    const shape = new GeoBuilder();
+    if (glass) shape.add(new TetrahedronGeometry(0.5), null, 0xffffff, S.Pane);
+    else shape.box(1, 0.7, 0.8, 0, 0, 0, 0xffffff);
+    this.mesh = new InstancedMesh(shape.build(), material, max);
     this.mesh.name = glass ? 'glass-shards' : 'shards';
     this.mesh.frustumCulled = false;
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -367,83 +359,129 @@ class Shards {
 
 interface Fire { x: number; y: number; z: number; left: number; next: number; size: number }
 
+/** Shade of each smoke puff: greys with a violet cast, so they sit in the palette. */
+const grey = (k: number, out: Float32Array) => out.set([k, k * 0.94, k * 1.06]);
+const tone = new Float32Array(3);
+
 export class Fx {
   private readonly puffs: Billboards;
   private readonly shards: Shards;
   private readonly glass: Shards;
   private readonly decals: InstancedMesh;
+  private readonly words = new Words();
   private decalNext = 0;
+  private flashNext = 0;
   private readonly fires: Fire[] = [];
   private time = 0;
+  private readonly quiet = new Float32Array(4);
+  private readonly finale: { x: number; y: number; z: number; left: number }[] = [];
+  /** Where the viewer is, so lettering can be sized and placed to be readable. */
+  readonly eye = new Vector3();
 
-  constructor(root: Group, private readonly quality: number) {
+  constructor(root: Group, private readonly quality: number, material: Material) {
     this.puffs = new Billboards(quality > 0.8 ? 620 : 260);
-    this.shards = new Shards(quality > 0.8 ? 900 : 340, false);
-    this.glass = new Shards(quality > 0.8 ? 500 : 180, true);
+    this.shards = new Shards(quality > 0.8 ? 900 : 340, false, material);
+    this.glass = new Shards(quality > 0.8 ? 500 : 180, true, material);
     const disc = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     this.decals = new InstancedMesh(
       disc,
       new MeshBasicMaterial({
-        map: puffAtlasSingle(), color: 0x14110f, transparent: true, opacity: 0.8,
-        depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
+        map: splat(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -16, toneMapped: false,
       }),
       32,
     );
     this.decals.name = 'scorch-decals';
     this.decals.frustumCulled = false;
     this.decals.instanceMatrix.array.fill(0);
-    this.decals.renderOrder = 1;
-    root.add(this.puffs.mesh, this.shards.mesh, this.glass.mesh, this.decals);
+    this.decals.renderOrder = 2;
+    root.add(this.puffs.mesh, this.shards.mesh, this.glass.mesh, this.decals, this.words.mesh);
   }
 
   private n(count: number): number {
     return Math.max(1, Math.round(count * this.quality));
   }
 
+  /** Letter something, sized for the viewer's distance and pulled clear of the smoke. */
+  say(word: Word, x: number, y: number, z: number, scale = 1, span?: number, reach = 5): void {
+    v3.set(this.eye.x - x, this.eye.y - y, this.eye.z - z);
+    const d = Math.max(1, v3.length());
+    const pull = Math.min(d * (reach > 5 ? 0.6 : 0.35), reach) / d;
+    const size = Math.min(16, Math.max(1.4, d * 0.24)) * scale;
+    this.words.show(word, x + v3.x * pull, y + v3.y * pull + size * 0.22, z + v3.z * pull, size, span, size * 0.12);
+  }
+
+  private pick(list: readonly Word[], channel: number, gap: number, x: number, y: number, z: number, scale: number): void {
+    if (this.quiet[channel] > 0) return;
+    this.quiet[channel] = gap;
+    this.say(list[(Math.random() * list.length) | 0], x, y, z, scale);
+  }
+
+  /** The big one, once the dust has started to settle. */
+  flattened(x: number, y: number, z: number): void {
+    this.finale.push({ x, y, z, left: 1.7 });
+  }
+
+  /** A column gives way. */
+  krak(x: number, y: number, z: number): void {
+    this.pick(BREAKS, 1, 0.45, x, y, z, 0.62);
+  }
+
+  /** Something heavy lands. */
+  crash(x: number, y: number, z: number): void {
+    this.pick(CRASHES, 2, 0.4, x, y + 1, z, 0.95);
+  }
+
   explosion(x: number, y: number, z: number, s: number): void {
     const p = this.puffs;
-    for (let i = this.n(12); i--;) {
+    flashes[this.flashNext++ % 2].set(x, y + 0.5, z, 1.3 * s);
+    for (let i = this.n(11); i--;) {
       const a = Math.random() * 6.28;
-      const v = rand(1, 6) * s;
-      const k = rand(0.035, 0.12);
+      const v = rand(2, 6) * s;
+      grey(rand(0.16, 0.5), tone);
       p.spawn(
         P.Smoke, x, y, z, Math.cos(a) * v, rand(0, 4) * s, Math.sin(a) * v,
-        rand(2.2, 4.8), rand(1.6, 3) * s, rand(4.5, 8) * s, k, k * 0.95, k * 0.9, 0.85,
+        rand(1.6, 3.4), rand(1, 2) * s, rand(2.2, 4) * s, tone[0], tone[1], tone[2],
       );
     }
-    for (let i = this.n(18); i--;) {
+    for (let i = this.n(10); i--;) {
       const a = Math.random() * 6.28;
-      const e = rand(-0.4, 1);
-      const v = rand(2, 9) * s;
+      const e = rand(-0.3, 1);
+      const v = rand(3, 9) * s;
       p.spawn(
         P.Fire, x, y, z, Math.cos(a) * v * (1 - Math.abs(e) * 0.5), e * v, Math.sin(a) * v * (1 - Math.abs(e) * 0.5),
-        rand(0.4, 1.0), rand(1.5, 2.6) * s, rand(3, 5.2) * s, 1, rand(0.66, 0.86), 0.24, 0.95,
+        rand(0.35, 0.8), rand(1.3, 2.2) * s, rand(1, 2.4) * s, 1, rand(0.2, 0.42), 0.02,
       );
     }
-    for (let i = this.n(20); i--;) {
-      v3.set(rand(-1, 1), rand(-0.2, 1), rand(-1, 1)).normalize().multiplyScalar(rand(8, 22) * s);
-      p.spawn(P.Spark, x, y, z, v3.x, v3.y, v3.z, rand(0.4, 1), 0.26, 0, 1, 0.72, 0.25, 1);
+    for (let i = this.n(16); i--;) {
+      v3.set(rand(-1, 1), rand(-0.2, 1), rand(-1, 1)).normalize().multiplyScalar(rand(10, 24) * s);
+      p.spawn(P.Spark, x, y, z, v3.x, v3.y, v3.z, rand(0.35, 0.8), rand(0.5, 1), 0, 1, 0.78, 0.05);
     }
-    p.spawn(P.Flash, x, y, z, 0, 0, 0, 0.22, 10 * s, 8 * s, 1, 0.74, 0.34, 0.85);
+    p.spawn(P.Star, x, y, z, 0, 0, 0, 0.34, 7 * s, 4 * s, 1, 0.8, 0.1);
+    this.pick(BLASTS, 0, 0.16, x, y + 1.2 * s, z, 1.05);
+  }
+
+  /** Little starburst for muzzles and hooks. */
+  pop(x: number, y: number, z: number, size: number): void {
+    this.puffs.spawn(P.Star, x, y, z, 0, 0, 0, 0.13, size, size * 0.4, 1, 0.8, 0.1);
   }
 
   dust(x: number, y: number, z: number, size: number, count: number, spread: number, rise = 1): void {
-    for (let i = this.n(count); i--;) {
+    for (let i = this.n(count * 0.75); i--;) {
       const a = Math.random() * 6.28;
       const v = rand(0.6, 3.4) * Math.sqrt(size) * 0.8;
-      const k = rand(0.42, 0.64);
+      const k = rand(0.78, 1);
       this.puffs.spawn(
         P.Dust, x + rand(-spread, spread), y + rand(-0.3, 0.6), z + rand(-spread, spread),
         Math.cos(a) * v, rand(0.2, 1.8) * rise, Math.sin(a) * v,
-        rand(3, 7.5), size * rand(0.9, 1.5), size * rand(1.8, 3.4), k, k * 0.91, k * 0.78, rand(0.6, 0.95),
+        rand(1.6, 4.2), size * rand(0.7, 1.2), size * rand(1, 1.9), k, k * 0.9, k * 0.74,
       );
     }
   }
 
   trail(x: number, y: number, z: number): void {
-    const k = rand(0.45, 0.65);
-    this.puffs.spawn(P.Smoke, x, y, z, rand(-0.3, 0.3), rand(-0.1, 0.4), rand(-0.3, 0.3), rand(0.7, 1.5), 0.22, 0.9, k, k, k, 0.42);
-    this.puffs.spawn(P.Fire, x, y, z, 0, 0, 0, 0.09, 0.42, 0.1, 1, 0.72, 0.28, 0.9);
+    const k = rand(0.85, 1);
+    this.puffs.spawn(P.Smoke, x, y, z, rand(-0.3, 0.3), rand(-0.1, 0.4), rand(-0.3, 0.3), rand(0.5, 1.0), 0.32, 0.55, k, k, k);
+    this.puffs.spawn(P.Fire, x, y, z, 0, 0, 0, 0.12, 0.55, 0.1, 1, 0.35, 0.02);
   }
 
   burst(
@@ -451,24 +489,23 @@ export class Fx {
     count: number, c: Color, dx: number, dy: number, dz: number, speed: number,
   ): void {
     for (let i = this.n(count); i--;) {
-      const s = rand(0.05, 0.24);
-      const tone = rand(0.75, 1.1);
+      const s = rand(0.07, 0.28);
+      const k = rand(0.8, 1.1);
       this.shards.spawn(
         x + rand(-hx, hx), y + rand(-hy, hy), z + rand(-hz, hz),
         dx * speed * rand(0.2, 1) + rand(-2.5, 2.5), dy * speed * rand(0.2, 1) + rand(-0.5, 4), dz * speed * rand(0.2, 1) + rand(-2.5, 2.5),
-        s * rand(0.7, 1.7), s, s * rand(0.7, 1.4), c.r * tone, c.g * tone, c.b * tone, rand(3, 8),
+        s * rand(0.7, 1.7), s, s * rand(0.7, 1.4), c.r * k, c.g * k, c.b * k, rand(3, 8),
       );
     }
   }
 
   shatterGlass(x: number, y: number, z: number, hx: number, hy: number, hz: number, dx: number, dy: number, dz: number): void {
     for (let i = this.n(11); i--;) {
-      const s = rand(0.08, 0.3);
-      const t = rand(0.55, 1.15);
+      const s = rand(0.12, 0.4);
       this.glass.spawn(
         x + rand(-hx, hx), y + rand(-hy, hy), z + rand(-hz, hz),
         dx * rand(0.5, 4) + rand(-0.8, 0.8), dy + rand(-1, 1.5), dz * rand(0.5, 4) + rand(-0.8, 0.8),
-        s, s * 1.3, s * 0.12, 0.62 * t, 0.8 * t, 0.88 * t, rand(1.6, 3.6),
+        s, s * 1.3, s * 0.14, 0.4, 0.86, 1, rand(1.6, 3.6),
       );
     }
   }
@@ -481,7 +518,7 @@ export class Fx {
   decal(x: number, y: number, z: number, size: number): void {
     const i = this.decalNext++ % 32;
     m4.compose(
-      v3.set(x, y + 0.02 + (i % 8) * 0.002, z),
+      v3.set(x, y + 0.004 + (i % 8) * 0.0015, z),
       q4.setFromAxisAngle(s3.set(0, 1, 0), Math.random() * 6.28), s3.set(size, 1, size),
     );
     m4.toArray(this.decals.instanceMatrix.array, i * 16);
@@ -490,6 +527,14 @@ export class Fx {
 
   update(dt: number): void {
     this.time += dt;
+    for (let i = 0; i < this.quiet.length; i++) this.quiet[i] -= dt;
+    for (let i = this.finale.length - 1; i >= 0; i--) {
+      const f = this.finale[i];
+      if ((f.left -= dt) > 0) continue;
+      this.finale.splice(i, 1);
+      this.say('FLATTENED!', f.x, f.y, f.z, 2, 2.6, 17);
+    }
+    for (const f of flashes) f.w = Math.max(0, f.w - dt * 5.5);
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];
       f.left -= dt;
@@ -499,48 +544,62 @@ export class Fx {
         continue;
       }
       if (f.next > 0) continue;
-      f.next = 0.09 / this.quality;
+      f.next = 0.12 / this.quality;
       const k = Math.min(1, f.left / 2) * f.size;
       this.puffs.spawn(
         P.Fire, f.x + rand(-0.4, 0.4) * k, f.y, f.z + rand(-0.4, 0.4) * k, 0, rand(0.8, 2), 0,
-        rand(0.4, 0.8), 0.7 * k, 0.5 * k, 1, 0.7, 0.2, 0.85,
+        rand(0.4, 0.8), 0.9 * k, 0.5 * k, 1, 0.28, 0.02,
       );
       if (Math.random() < 0.35) {
-        const g = rand(0.07, 0.16);
-        this.puffs.spawn(P.Smoke, f.x, f.y + k, f.z, rand(0, 0.5), rand(1.4, 2.4), rand(0, 0.4), rand(2.5, 4.5), 0.8 * k, 3 * k, g, g, g, 0.4);
+        grey(rand(0.14, 0.3), tone);
+        this.puffs.spawn(P.Smoke, f.x, f.y + k, f.z, rand(0, 0.5), rand(1.4, 2.4), rand(0, 0.4), rand(2, 3.6), 0.6 * k, 1.8 * k, tone[0], tone[1], tone[2]);
       }
     }
     this.puffs.update(dt);
     this.shards.update(dt, this.time);
     this.glass.update(dt, this.time);
+    this.words.update(dt);
   }
 
   clear(): void {
     this.puffs.clear();
     this.shards.clear();
     this.glass.clear();
+    this.words.clear();
     this.fires.length = 0;
+    this.finale.length = 0;
     this.decals.instanceMatrix.array.fill(0);
     this.decals.instanceMatrix.needsUpdate = true;
   }
 }
 
-function puffAtlasSingle(): DataTexture {
-  const n = 64;
-  const data = new Uint8Array(n * n * 4);
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      const u = (x + 0.5) / n * 2 - 1;
-      const v = (y + 0.5) / n * 2 - 1;
-      const a = Math.atan2(v, u);
-      const r = Math.hypot(u, v) * (1 + 0.14 * Math.sin(a * 7) + 0.1 * Math.sin(a * 13 + 1));
-      const o = (y * n + x) * 4;
-      data[o] = data[o + 1] = data[o + 2] = 255;
-      data[o + 3] = Math.max(0, Math.min(1, (1 - r) * 1.7)) * 235;
-    }
+/** Ink splat with flung dots, for scorch marks on the ground. */
+function splat(): CanvasTexture {
+  const n = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = n;
+  const g = canvas.getContext('2d')!;
+  g.fillStyle = '#1a1026';
+  g.beginPath();
+  for (let i = 0; i < 44; i++) {
+    const a = (i / 44) * Math.PI * 2;
+    const h = Math.sin(i * 91.7) * 43758.5;
+    const r = i % 2 ? 58 + 10 * (h - Math.floor(h)) : 78 + 40 * (h - Math.floor(h));
+    g.lineTo(n / 2 + Math.cos(a) * r, n / 2 + Math.sin(a) * r);
   }
-  const tex = new DataTexture(data, n, n, RGBAFormat, UnsignedByteType);
-  tex.magFilter = tex.minFilter = LinearFilter;
-  tex.needsUpdate = true;
+  g.fill();
+  for (let i = 0; i < 26; i++) {
+    const h = Math.sin(i * 37.3) * 43758.5;
+    const f = h - Math.floor(h);
+    const a = i * 2.4;
+    g.beginPath();
+    g.arc(n / 2 + Math.cos(a) * (96 + f * 26), n / 2 + Math.sin(a) * (96 + f * 26), 2 + 4 * (1 - f), 0, 7);
+    g.fill();
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.minFilter = LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
   return tex;
 }

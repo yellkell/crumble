@@ -1,31 +1,32 @@
 import {
+  type BufferGeometry,
   CanvasTexture,
   createSystem,
-  CylinderGeometry,
   type Entity,
   Group,
   InputComponent,
-  Matrix4,
+  LinearMipmapLinearFilter,
   Mesh,
   MeshBasicMaterial,
-  MeshStandardMaterial,
   type Object3D,
   PlaneGeometry,
   Quaternion,
   SRGBColorSpace,
-  TorusGeometry,
   Vector3,
 } from '@iwsdk/core';
-import { GeoBuilder, S } from '../city/geo.js';
+import { makeHull } from '../city/geo.js';
 import { Status } from '../city/city.js';
 import { GameState, Weapons } from '../game-components.js';
+import * as Arsenal from './arsenal.js';
 import { DestructionSystem, type Hit, makeHit } from './destruction.js';
-import { PlayerSystem } from './player.js';
+import { flatSpread, PlayerSystem } from './player.js';
 
 const ROCKET_SPEED = 52;
 const RELOAD = 0.5;
 const MAX_CHARGES = 16;
 const HOLD_TO_REBUILD = 0.7;
+const READOUT_W = 0.15;
+const READOUT_H = 0.088;
 
 interface Rocket {
   mesh: Mesh;
@@ -38,6 +39,7 @@ interface Rocket {
 
 interface Charge {
   mesh: Mesh;
+  lamp: Mesh;
   live: boolean;
   piece: number;
   body: number;
@@ -49,7 +51,6 @@ const dir = new Vector3();
 const quat = new Quaternion();
 const tmp = new Vector3();
 const FORWARD = new Vector3(0, 0, -1);
-const at = (x: number, y: number, z: number) => new Matrix4().makeTranslation(x, y, z);
 
 /** Launcher, sticky charges, trigger logic and the wrist / corner readout. */
 export class WeaponSystem extends createSystem({ game: { required: [GameState] } }) {
@@ -64,96 +65,116 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
   private kick = 0;
   private hold = 0;
   private weapon: string = Weapons.Rocket;
-  private ledMaterial!: MeshBasicMaterial;
-  private wrist!: Mesh;
+  /** The two right-hand tools, shown one at a time inside `launcher`. */
+  private readonly bazooka = new Group();
+  private readonly thrower = new Group();
+  private drum!: Mesh;
+  private warhead!: Mesh;
+  private needle!: Mesh;
+  private cylinder!: Mesh;
+  private button!: Mesh;
+  private reel!: Mesh;
+  private claw!: Mesh;
+  private turn = 0;
+  private spin = 0;
+  /** 1 just after switching tools, easing to 0 as the new one swings up. */
+  private draw = 0;
+  private wrist!: Group;
   private canvas!: HTMLCanvasElement;
   private texture!: CanvasTexture;
   private hudKey = '';
   private blink = 0;
+  private notice = '';
+  private noticeLeft = 0;
   private mounted: 'xr' | 'flat' | null = null;
 
   init(): void {
     this.destruction = this.world.getSystem(DestructionSystem)!;
     this.body = this.world.getSystem(PlayerSystem)!;
     this.destruction.onRebuild = () => this.clearProjectiles();
+    this.destruction.onDown = (name) => {
+      this.notice = name;
+      this.noticeLeft = 3.2;
+    };
 
-    const metal = new MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25 });
-    const tube = (r: number, len: number, z: number, color: number, r2 = r) => [
-      new CylinderGeometry(r, r2, len, 18).rotateX(-Math.PI / 2), at(0, 0, z), color, S.Smooth,
-    ] as const;
+    const part = (geometry: BufferGeometry, parent?: Object3D, x = 0, y = 0, z = 0): Mesh => this.inked(geometry, parent, x, y, z);
     this.launcher.name = 'launcher';
-    this.launcher.add(new Mesh(new GeoBuilder()
-      .add(...tube(0.062, 0.86, 0, 0x4f5a3f))
-      .add(...tube(0.076, 0.07, -0.43, 0x24272a))
-      .add(...tube(0.056, 0.008, -0.467, 0x060606))
-      .add(...tube(0.066, 0.05, -0.24, 0xe9a424))
-      .add(...tube(0.068, 0.035, 0.12, 0x24272a))
-      .add(...tube(0.066, 0.18, 0.46, 0x24272a, 0.095))
-      .box(0.035, 0.13, 0.05, 0, -0.12, 0.02, 0x1b1d1f, S.Smooth, [0.25, 0, 0])
-      .box(0.03, 0.09, 0.045, 0, -0.1, -0.2, 0x1b1d1f, S.Smooth)
-      .box(0.03, 0.03, 0.22, 0, 0.075, -0.08, 0x1b1d1f, S.Smooth)
-      .add(new TorusGeometry(0.03, 0.006, 6, 18), at(0, 0.125, -0.16), 0x1b1d1f, S.Smooth)
-      .box(0.004, 0.02, 0.004, 0, 0.105, -0.16, 0xff5a2a, S.Smooth)
-      .box(0.05, 0.045, 0.1, 0.07, 0.03, -0.02, 0x2d3134, S.Smooth)
-      .build(), metal));
-    this.ledMaterial = new MeshBasicMaterial({ color: 0x5dff9b });
-    const led = new Mesh(new PlaneGeometry(0.05, 0.012), this.ledMaterial);
-    led.position.set(0.07, 0.054, 0.031);
-    led.rotation.x = -0.6;
-    this.launcher.add(led);
+    part(Arsenal.launcher(), this.bazooka);
+    this.drum = part(Arsenal.drum(), this.bazooka, 0, -0.13, -0.19);
+    this.warhead = part(Arsenal.warhead(), this.bazooka, 0, 0, -0.2);
+    this.needle = part(Arsenal.needle(), this.bazooka, -0.088, 0.066, 0.038);
+    part(Arsenal.thrower(), this.thrower);
+    this.cylinder = part(Arsenal.cylinder(), this.thrower, 0, 0.02, -0.035);
+    this.button = part(Arsenal.button(), this.thrower, 0, 0.142, 0.1);
+    this.launcher.add(this.bazooka, this.thrower);
 
     this.grapple.name = 'grapple';
-    this.grapple.add(new Mesh(new GeoBuilder()
-      .box(0.045, 0.05, 0.16, 0, 0, 0.02, 0x2d3134, S.Smooth)
-      .add(new CylinderGeometry(0.014, 0.014, 0.12, 10).rotateX(Math.PI / 2), at(0, 0.004, -0.1), 0x8d9499, S.Smooth)
-      .add(new CylinderGeometry(0.034, 0.034, 0.05, 14).rotateZ(Math.PI / 2), at(0, -0.01, 0.03), 0x35c9ac, S.Smooth)
-      .box(0.05, 0.008, 0.01, 0, 0.004, -0.165, 0xd7dde0, S.Smooth)
-      .box(0.008, 0.05, 0.01, 0, 0.004, -0.165, 0xd7dde0, S.Smooth)
-      .build(), metal));
+    part(Arsenal.grapple(), this.grapple);
+    this.reel = part(Arsenal.reel(), this.grapple, -0.056, 0.0, 0.0);
+    this.claw = part(Arsenal.claw(), this.grapple, 0, 0.004, -0.17);
 
     this.canvas = document.createElement('canvas');
-    this.canvas.width = 512;
-    this.canvas.height = 300;
+    this.canvas.width = 640;
+    this.canvas.height = 376;
     this.texture = new CanvasTexture(this.canvas);
     this.texture.colorSpace = SRGBColorSpace;
-    this.wrist = new Mesh(
-      new PlaneGeometry(0.15, 0.088),
-      new MeshBasicMaterial({ map: this.texture, transparent: true, toneMapped: false }),
-    );
+    this.texture.minFilter = LinearMipmapLinearFilter;
+    this.texture.generateMipmaps = true;
+    this.texture.anisotropy = 4;
+    this.wrist = new Group();
     this.wrist.name = 'wrist-readout';
-    this.wrist.position.set(0, 0.09, 0.02);
+    this.wrist.position.set(0, 0.125, 0.04);
+    this.wrist.add(new Mesh(new PlaneGeometry(READOUT_W, READOUT_H), new MeshBasicMaterial({ map: this.texture, toneMapped: false })));
+    part(Arsenal.readoutCase(READOUT_W, READOUT_H), this.wrist);
     this.grapple.add(this.wrist);
+    // The canvas falls back to a system font until the comic one has loaded.
+    void document.fonts.load('60px Bangers').then(() => { this.hudKey = ''; }).catch(() => undefined);
 
     const root = new Group();
     root.name = 'projectiles';
     this.world.createTransformEntity(root, { persistent: true });
-    const rocketGeo = new GeoBuilder()
-      .add(new CylinderGeometry(0.045, 0.045, 0.42, 10).rotateX(Math.PI / 2), null, 0x3b4233, S.Smooth)
-      .add(new CylinderGeometry(0.004, 0.06, 0.18, 10).rotateX(-Math.PI / 2), at(0, 0, -0.3), 0xe9a424, S.Smooth)
-      .box(0.2, 0.008, 0.1, 0, 0, 0.18, 0x24272a, S.Smooth)
-      .box(0.008, 0.2, 0.1, 0, 0, 0.18, 0x24272a, S.Smooth)
-      .build();
-    const chargeGeo = new GeoBuilder()
-      .box(0.3, 0.2, 0.1, 0, 0, 0.05, 0xd8c68e, S.Smooth)
-      .box(0.32, 0.05, 0.11, 0, 0, 0.05, 0x2d3134, S.Smooth)
-      .box(0.09, 0.07, 0.03, 0, 0.04, 0.115, 0x1b1d1f, S.Smooth)
-      .build();
+    this.body.hook = part(Arsenal.claw(), root);
+    this.body.hook.visible = false;
+    const rocketGeo = Arsenal.rocket();
+    const chargeGeo = Arsenal.charge();
     for (let i = 0; i < 10; i++) {
-      const mesh = new Mesh(rocketGeo, metal);
+      const mesh = part(rocketGeo, root);
       mesh.visible = false;
-      root.add(mesh);
       this.rockets.push({ mesh, live: false, charge: false, vel: new Vector3(), age: 0, trail: 0 });
     }
-    const light = new MeshBasicMaterial({ color: 0xff2a1a });
+    const light = new MeshBasicMaterial({ color: 0xffe14d, toneMapped: false });
+    const bulb = new PlaneGeometry(0.03, 0.03);
     for (let i = 0; i < MAX_CHARGES; i++) {
-      const mesh = new Mesh(chargeGeo, metal);
-      const lamp = new Mesh(new PlaneGeometry(0.04, 0.04), light);
-      lamp.position.set(0, 0.04, 0.132);
+      const mesh = part(chargeGeo, root);
+      const lamp = new Mesh(bulb, light);
+      lamp.position.set(0, -0.026, 0.1225);
       mesh.add(lamp);
+      mesh.scale.setScalar(1.25);
       mesh.visible = false;
       root.add(mesh);
-      this.charges.push({ mesh, live: false, piece: -1, body: -1, local: new Vector3() });
+      this.charges.push({ mesh, lamp, live: false, piece: -1, body: -1, local: new Vector3() });
     }
+    this.chargeShot = { geometry: chargeGeo, hull: this.hullOf(chargeGeo) };
+    this.rocketShot = { geometry: rocketGeo, hull: this.hullOf(rocketGeo) };
+  }
+
+  private readonly hulls = new Map<BufferGeometry, BufferGeometry>();
+  private chargeShot!: { geometry: BufferGeometry; hull: BufferGeometry };
+  private rocketShot!: { geometry: BufferGeometry; hull: BufferGeometry };
+
+  private hullOf(geometry: BufferGeometry): BufferGeometry {
+    let hull = this.hulls.get(geometry);
+    if (!hull) this.hulls.set(geometry, (hull = makeHull(geometry)));
+    return hull;
+  }
+
+  /** A mesh in the comic material with its ink outline as first child. */
+  private inked(geometry: BufferGeometry, parent: Object3D | undefined, x: number, y: number, z: number): Mesh {
+    const mesh = new Mesh(geometry, this.destruction.comic);
+    mesh.add(new Mesh(this.hullOf(geometry), this.destruction.outline));
+    mesh.position.set(x, y, z);
+    parent?.add(mesh);
+    return mesh;
   }
 
   private clearProjectiles(): void {
@@ -177,14 +198,14 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     if (mode === 'xr') {
       this.player.raySpaces.right.add(this.launcher);
       this.player.raySpaces.left.add(this.grapple);
-      this.launcher.rotation.set(0, 0, 0);
-      this.grapple.position.set(0, 0, 0.02);
+      this.grapple.position.set(0, 0.05, 0.04);
+      this.grapple.rotation.set(0, 0, 0);
       this.wrist.visible = true;
     } else {
       this.camera.add(this.launcher);
       this.camera.add(this.grapple);
-      this.launcher.rotation.set(0.03, 0.06, 0);
-      this.grapple.position.set(-0.36, -0.3, -0.75);
+      this.grapple.position.set(-0.3, -0.21, -0.62);
+      this.grapple.rotation.set(0.04, -0.12, 0.05);
       this.wrist.visible = false;
     }
   }
@@ -232,16 +253,18 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     slot.vel.copy(dir).multiplyScalar(charge ? 34 : ROCKET_SPEED);
     slot.mesh.position.copy(from);
     slot.mesh.quaternion.setFromUnitVectors(FORWARD, dir);
-    slot.mesh.scale.setScalar(charge ? 0.8 : 1);
+    const shape = charge ? this.chargeShot : this.rocketShot;
+    slot.mesh.geometry = shape.geometry;
+    (slot.mesh.children[0] as Mesh).geometry = shape.hull;
     slot.mesh.visible = true;
     this.cooldown = charge ? 0.22 : RELOAD;
-    this.kick = charge ? 0.4 : 1;
+    this.kick = charge ? 0.5 : 1;
+    this.turn += charge ? Math.PI / 3 : (Math.PI * 2) / 5;
     this.destruction.audio.play(charge ? 'zip' : 'launch', from.x, from.y, from.z, charge ? 0.6 : 1.1);
     this.body.pulse('right', charge ? 0.4 : 1, charge ? 40 : 110);
-    if (!charge) {
-      const fx = this.destruction.fx;
-      fx.dust(from.x - dir.x * 1.2, from.y - dir.y * 1.2, from.z - dir.z * 1.2, 0.35, 3, 0.1, 0.6);
-    }
+    const fx = this.destruction.fx;
+    fx.pop(from.x + dir.x * 0.1, from.y + dir.y * 0.1, from.z + dir.z * 0.1, charge ? 0.3 : 0.62);
+    if (!charge) fx.dust(from.x - dir.x * 1.3, from.y - dir.y * 1.3, from.z - dir.z * 1.3, 0.3, 3, 0.1, 0.6);
   }
 
   private stick(r: Rocket): void {
@@ -260,6 +283,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
       if (o) o.worldToLocal(c.local.copy(c.mesh.position));
     }
     this.destruction.audio.play('beep', h.x, h.y, h.z, 1.2);
+    this.destruction.fx.say('TINK!', h.x, h.y, h.z, 0.5, 0.6);
   }
 
   /** Charges go off nearest-ground first in a rolling sequence. */
@@ -306,6 +330,8 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     if (swap) {
       this.weapon = this.weapon === Weapons.Rocket ? Weapons.Charge : Weapons.Rocket;
       game.setValue(GameState, 'weapon', this.weapon);
+      this.draw = 1;
+      this.turn = this.spin = 0;
       this.destruction.audio.play('click', from.x, from.y, from.z, 1);
     }
     this.cooldown -= dt;
@@ -318,18 +344,44 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
       this.destruction.rebuild();
     }
 
-    this.kick *= Math.exp(-9 * dt);
-    const z = this.kick * 0.09;
-    if (this.mounted === 'xr') this.launcher.position.set(0, 0.02, 0.08 + z);
-    else this.launcher.position.set(0.3, -0.27, -0.82 + z);
-    // The readout sits above the grapple and always faces the player.
-    if (this.mounted === 'xr') this.wrist.lookAt(this.player.head.getWorldPosition(tmp));
-    this.ledMaterial.color.setHex(this.cooldown > 0 ? 0xff5a2a : this.weapon === Weapons.Rocket ? 0x5dff9b : 0xffc83d);
-
+    this.pose(dt, armed);
     this.stepRockets(dt);
     this.stepCharges(dt);
     game.setValue(GameState, 'chargesPlaced', armed);
     this.readout(game, armed);
+  }
+
+  /** Recoil, reload, drum and swap motion. */
+  private pose(dt: number, armed: number): void {
+    const rocket = this.weapon === Weapons.Rocket;
+    this.kick *= Math.exp(-9 * dt);
+    this.draw *= Math.exp(-11 * dt);
+    this.spin += (this.turn - this.spin) * (1 - Math.exp(-14 * dt));
+    this.bazooka.visible = rocket;
+    this.thrower.visible = !rocket;
+    const back = this.kick * 0.09;
+    if (this.mounted === 'xr') {
+      this.launcher.position.set(0, 0.05 - this.draw * 0.1, 0.06 + back);
+      this.launcher.rotation.set(this.kick * 0.1 - this.draw * 0.9, 0, 0);
+    } else {
+      const wide = flatSpread(this.camera);
+      this.grapple.position.x = -0.3 * wide;
+      this.launcher.position.set(0.29 * wide, -0.235 - this.draw * 0.3, -0.66 + back);
+      this.launcher.rotation.set(0.05 + this.kick * 0.1 - this.draw * 0.9, 0.1, -0.04);
+    }
+    // The next round slides up the tube while the needle climbs back to ready.
+    const ready = Math.min(1, Math.max(0, 1 - this.cooldown / RELOAD));
+    this.warhead.visible = ready > 0.3;
+    this.warhead.position.z = -0.2 + 0.16 * (1 - Math.min(1, (ready - 0.3) / 0.5)) ** 2;
+    this.needle.rotation.z = 1.9 - 3.8 * ready;
+    this.drum.rotation.z = this.spin;
+    this.cylinder.rotation.z = this.spin;
+    this.button.position.y = armed > 0 ? 0.142 : 0.13;
+    // The hook leaves the gun while the cable is out, and the reel pays it out.
+    this.claw.visible = !this.body.roped;
+    if (this.body.roped) this.reel.rotation.x -= 22 * dt;
+    if (this.mounted === 'xr') this.wrist.lookAt(this.player.head.getWorldPosition(tmp));
+    this.noticeLeft -= dt;
   }
 
   private stepRockets(dt: number): void {
@@ -369,7 +421,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     const on = this.blink % 0.7 < 0.16;
     for (const c of this.charges) {
       if (!c.live) continue;
-      c.mesh.children[0].visible = on;
+      c.lamp.visible = on;
       const o: Object3D | null = c.body >= 0 ? this.destruction.bodyObject(c.body) : null;
       if (o) {
         // Ride the chunk it is stuck to.
@@ -389,53 +441,115 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     const down = game.getValue(GameState, 'buildingsDown') ?? 0;
     const hold = this.hold > 0.05 ? Math.ceil((this.hold / HOLD_TO_REBUILD) * 10) : 0;
     const strained = (game.getValue(GameState, 'overloadedColumns') ?? 0) > 0;
-    const key = `${score}|${tonnes}|${down}|${armed}|${this.weapon}|${hold}|${strained}|${this.mounted}`;
+    const notice = this.noticeLeft > 0 ? this.notice : '';
+    const key = `${score}|${tonnes}|${down}|${armed}|${this.weapon}|${hold}|${strained}|${this.mounted}|${notice}`;
     if (key === this.hudKey) return;
     this.hudKey = key;
     const total = this.destruction.city.buildings.length;
-    const name = this.weapon === Weapons.Rocket ? 'Rocket' : 'Charges';
+    const name = this.weapon === Weapons.Rocket ? 'Rockets' : 'Dynamite';
     if (this.mounted === 'flat') {
       const set = (id: string, text: string) => {
         const el = document.getElementById(id);
         if (el) el.textContent = text;
       };
       set('hud-score', score.toLocaleString('en-US'));
-      set('hud-tonnes', `${tonnes.toLocaleString('en-US')} t down`);
-      set('hud-buildings', `${down} of ${total} levelled`);
-      set('hud-weapon', armed > 0 ? `${name}, ${armed} armed` : name);
-      document.body.classList.toggle('strained', strained);
+      set('hud-tonnes', `${tonnes.toLocaleString('en-US')} tonnes down`);
+      set('hud-buildings', `${down} of ${total} flattened`);
+      set('hud-weapon', armed > 0 ? `${name}: ${armed} armed` : name);
+      set('notice', notice ? `${notice}: flattened!` : strained ? 'It\'s giving way!' : '');
       return;
     }
+    this.drawPanel(score, tonnes, down, total, armed, name, hold, strained, notice);
+  }
+
+  /** Paint the wrist readout as a comic caption box. */
+  private drawPanel(
+    score: number, tonnes: number, down: number, total: number, armed: number, name: string, hold: number, strained: boolean, notice: string,
+  ): void {
     const g = this.canvas.getContext('2d')!;
-    g.clearRect(0, 0, 512, 300);
-    g.fillStyle = 'rgba(16,18,20,0.92)';
-    g.beginPath();
-    g.roundRect(0, 0, 512, 300, 26);
-    g.fill();
-    g.fillStyle = strained ? '#ff5a2a' : '#e9a424';
-    g.fillRect(28, 30, 8, 92);
-    g.fillStyle = '#fff6e4';
-    g.font = '700 84px system-ui, sans-serif';
-    g.fillText(score.toLocaleString('en-US'), 54, 108);
-    g.font = '500 34px system-ui, sans-serif';
-    g.fillStyle = '#b9b4a8';
-    g.fillText(`${tonnes.toLocaleString('en-US')} t down`, 30, 172);
-    g.fillText(`${down} of ${total} levelled`, 262, 172);
-    g.fillStyle = '#fff6e4';
-    g.font = '600 38px system-ui, sans-serif';
-    g.fillText(armed > 0 ? `${name}, ${armed} armed` : name, 30, 228);
-    if (hold > 0) {
-      g.fillStyle = '#35c9ac';
-      g.fillRect(30, 256, 45.2 * Math.min(10, hold), 14);
-    } else if (strained) {
-      g.fillStyle = '#ff5a2a';
-      g.font = '600 32px system-ui, sans-serif';
-      g.fillText('Structure failing', 30, 276);
-    } else {
-      g.fillStyle = '#8d887d';
-      g.font = '500 28px system-ui, sans-serif';
-      g.fillText(armed > 0 ? 'Right grip detonates' : 'Hold X to rebuild', 30, 274);
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const INK = '#1a1026';
+    const font = (px: number) => { g.font = `${px}px Bangers, Impact, sans-serif`; };
+    const text = (str: string, x: number, y: number, px: number, fill: string, stroke = 0) => {
+      font(px);
+      if (stroke > 0) {
+        g.lineWidth = stroke;
+        g.lineJoin = 'round';
+        g.strokeStyle = INK;
+        g.strokeText(str, x + 3, y + 4);
+        g.strokeText(str, x, y);
+      }
+      g.fillStyle = fill;
+      g.fillText(str, x, y);
+    };
+    g.fillStyle = '#ffe14d';
+    g.fillRect(0, 0, W, H);
+    // Halftone fading in towards the bottom right.
+    g.fillStyle = '#ffb300';
+    for (let j = 0; j < 27; j++) {
+      for (let i = 0; i < 23; i++) {
+        const x = i * 28 + (j % 2) * 14;
+        const y = j * 14;
+        const r = 10 * Math.max(0, (x / W + y / H) / 2 - 0.35);
+        if (r < 1) continue;
+        g.beginPath();
+        g.arc(x, y, r, 0, 7);
+        g.fill();
+      }
     }
+    g.textAlign = 'left';
+    text(score.toLocaleString('en-US'), 30, 118, 112, '#ffffff', 18);
+    text(`${tonnes.toLocaleString('en-US')} tonnes down`, 32, 176, 46, INK);
+    // One little building per target, crossed out as they fall.
+    for (let i = 0; i < total; i++) {
+      const x = 32 + i * 58;
+      const tall = [62, 48, 72, 40, 34][i % 5];
+      g.fillStyle = i < down ? '#ffffff' : ['#ffc62e', '#ff4a35', '#2fa4ff', '#ff62a5', '#a06bff'][i % 5];
+      g.lineWidth = 6;
+      g.strokeStyle = INK;
+      g.fillRect(x, 270 - tall, 42, tall);
+      g.strokeRect(x, 270 - tall, 42, tall);
+      if (i >= down) continue;
+      g.strokeStyle = '#e8303f';
+      g.lineWidth = 9;
+      g.beginPath();
+      g.moveTo(x + 4, 266);
+      g.lineTo(x + 38, 274 - tall);
+      g.moveTo(x + 38, 266);
+      g.lineTo(x + 4, 274 - tall);
+      g.stroke();
+    }
+    // Tool tag.
+    g.fillStyle = armed > 0 ? '#e8303f' : '#2f7bff';
+    g.lineWidth = 7;
+    g.strokeStyle = INK;
+    g.beginPath();
+    g.moveTo(352, 206);
+    g.lineTo(616, 196);
+    g.lineTo(608, 272);
+    g.lineTo(344, 266);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.textAlign = 'center';
+    text(armed > 0 ? `${armed} armed` : name, 480, 252, 48, '#ffffff', 10);
+    g.textAlign = 'left';
+    // Bottom strip.
+    g.fillStyle = notice || strained ? '#e8303f' : '#ffffff';
+    g.fillRect(0, 292, W, H - 292);
+    if (hold > 0) {
+      g.fillStyle = '#7fdc3c';
+      g.fillRect(0, 292, (W * Math.min(10, hold)) / 10, H - 292);
+    }
+    g.fillStyle = INK;
+    g.fillRect(0, 288, W, 8);
+    const line = notice ? `${notice}: flattened!` : hold > 0 ? 'Rebuilding...' : strained ? "It's giving way!"
+      : armed > 0 ? 'Right grip: detonate' : 'Hold X: rebuild';
+    text(line, 28, 352, 46, notice || strained ? '#ffffff' : INK);
+    g.lineWidth = 16;
+    g.strokeStyle = INK;
+    g.strokeRect(0, 0, W, H);
     this.texture.needsUpdate = true;
   }
 }

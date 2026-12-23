@@ -35,6 +35,11 @@ const quat = new Quaternion();
 const UP = new Vector3(0, 1, 0);
 const FORWARD = new Vector3(0, 0, -1);
 
+/** On wide screens the hands move outwards, away from the crosshair. */
+export function flatSpread(camera: { aspect?: number }): number {
+  return Math.min(1.5, Math.max(1, (camera.aspect ?? 1) * 0.95));
+}
+
 /**
  * Movement for both headset and desktop. A custom controller is used instead
  * of the built-in locomotion because the floor can vanish: it collides with
@@ -56,7 +61,11 @@ export class PlayerSystem extends createSystem({}) {
   private pitch = 0.12;
   private snapReady = true;
   private readonly hit: Hit = makeHit();
-  private roped = false;
+  roped = false;
+  /** Claw that flies out on the cable; the weapon system supplies the model. */
+  hook: Object3D | null = null;
+  /** 0 to 1 while the hook is in flight. */
+  private cast = 0;
   private readonly anchor = new Vector3();
   private anchorPiece = -1;
   /** Where the rope pulls to: the anchor, or standing room above it on a roof edge. */
@@ -73,9 +82,12 @@ export class PlayerSystem extends createSystem({}) {
     this.respawn();
 
     this.rope = new Mesh(
-      new CylinderGeometry(0.018, 0.018, 1, 6).translate(0, 0.5, 0).rotateX(-Math.PI / 2),
-      new MeshBasicMaterial({ color: 0x66ffe0 }),
+      new CylinderGeometry(0.011, 0.011, 1, 8, 1, true).translate(0, 0.5, 0).rotateX(-Math.PI / 2),
+      new MeshBasicMaterial({ color: 0xffe14d, toneMapped: false }),
     );
+    const edge = new Mesh(this.rope.geometry, this.city.outline);
+    edge.frustumCulled = false;
+    this.rope.add(edge);
     this.rope.name = 'grapple-rope';
     this.rope.visible = false;
     this.rope.frustumCulled = false;
@@ -221,6 +233,7 @@ export class PlayerSystem extends createSystem({}) {
     this.player.updateMatrixWorld(true);
     headPos.setFromMatrixPosition(viewer.matrixWorld);
     this.city.audio.setListener(viewer);
+    this.city.fx.eye.copy(headPos);
 
     // --- intent
     let mx = 0;
@@ -274,6 +287,7 @@ export class PlayerSystem extends createSystem({}) {
     if (grapple && !this.roped) {
       if (this.city.raycast(aimFrom.x, aimFrom.y, aimFrom.z, aim.x, aim.y, aim.z, ROPE, this.hit) && this.hit.distance > 2) {
         this.roped = true;
+        this.cast = 0;
         this.anchor.set(this.hit.x, this.hit.y, this.hit.z);
         this.anchorPiece = this.hit.piece;
         this.findLedge();
@@ -394,7 +408,7 @@ export class PlayerSystem extends createSystem({}) {
     p.y = y;
     this.player.updateMatrixWorld(true);
 
-    this.drawRope(viewer);
+    this.drawRope(viewer, dt);
     if (this.immersive) {
       const v = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
       const want = Math.min(0.92, Math.max(0, (v - 3) / 9));
@@ -462,14 +476,28 @@ export class PlayerSystem extends createSystem({}) {
     this.player.updateMatrixWorld(true);
   }
 
-  private drawRope(viewer: Object3D): void {
+  private drawRope(viewer: Object3D, dt: number): void {
     this.rope.visible = this.roped;
+    if (this.hook) this.hook.visible = this.roped;
     if (!this.roped) return;
     // Start at the grapple gun's muzzle.
-    if (this.immersive) tmp.set(0, 0.004, -0.15).applyMatrix4(this.player.raySpaces.left.matrixWorld);
-    else tmp.set(-0.36, -0.296, -0.92).applyMatrix4(viewer.matrixWorld);
+    if (this.immersive) tmp.set(0, 0.054, -0.14).applyMatrix4(this.player.raySpaces.left.matrixWorld);
+    else tmp.set(-0.3 * flatSpread(this.camera) + 0.02, -0.2, -0.8).applyMatrix4(viewer.matrixWorld);
+    const far = tmp.distanceTo(this.anchor);
+    const landed = this.cast >= 1;
+    this.cast = Math.min(1, this.cast + (dt * 160) / Math.max(8, far));
+    if (this.cast >= 1 && !landed) {
+      this.city.fx.pop(this.anchor.x, this.anchor.y, this.anchor.z, 0.9 + far * 0.03);
+      this.city.fx.say('ZIP!', this.anchor.x, this.anchor.y, this.anchor.z, 0.5, 0.6);
+    }
+    aim.copy(this.anchor).sub(tmp).divideScalar(Math.max(far, 0.01));
     this.rope.position.copy(tmp);
-    this.rope.lookAt(2 * tmp.x - this.anchor.x, 2 * tmp.y - this.anchor.y, 2 * tmp.z - this.anchor.z);
-    this.rope.scale.set(1, 1, tmp.distanceTo(this.anchor));
+    this.rope.lookAt(tmp.x - aim.x, tmp.y - aim.y, tmp.z - aim.z);
+    this.rope.scale.set(1, 1, far * this.cast);
+    if (!this.hook) return;
+    const size = 1 + Math.min(3, far * 0.08);
+    this.hook.scale.setScalar(size);
+    this.hook.quaternion.setFromUnitVectors(FORWARD, aim);
+    this.hook.position.copy(tmp).addScaledVector(aim, Math.max(0, far * this.cast - 0.1 * size));
   }
 }

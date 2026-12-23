@@ -1,6 +1,6 @@
 # Crumble
 
-A building-demolition sandbox for WebXR, built with Meta's Immersive Web SDK
+A comic-book demolition sandbox for WebXR, built with Meta's Immersive Web SDK
 (IWSDK 1.3). It is inspired by Aftershock on spawn.co, but the code, models and
 sounds here are original.
 
@@ -51,14 +51,31 @@ simulate 1,500 loose pieces. So the work is split:
    room-sized chunks first, then single pieces, then rubble.
 3. Everything still standing is drawn with instancing, one draw call per piece type.
 
+## How the comic look works
+
+There are no textures or realistic lighting. One material in `src/city/comic.ts`
+draws everything:
+
+- **Shade is printed as dots.** The sun only decides where the dots go.
+- **Ink lines and dots live on the surfaces, not the screen,** so both eyes see
+  the same picture and nothing slides when you move your head. Their size follows
+  distance, and they fade out before they get too small to draw cleanly.
+- **Outlines** are a slightly larger dark shell behind each object.
+- **No two visible surfaces share a plane.** That is what made the walls flicker
+  in the first version. `tests/coplanar.mjs` lists any that do.
+
 | To change                              | Look in                      |
 | -------------------------------------- | ---------------------------- |
 | Buildings, streets, props              | `src/city/city.ts`           |
 | How strong a building is (`safety`)    | `src/city/city.ts`           |
-| Piece shapes                           | `src/city/kit.ts`            |
+| Piece list, room interiors             | `src/city/kit.ts`            |
+| Façades; cars, trees, signs            | `src/city/kit-facades.ts`, `src/city/kit-props.ts` |
+| Dots, ink, outlines                    | `src/city/comic.ts`          |
 | Blast size, physics limits per device  | `src/systems/destruction.ts` |
 | Walking, jumping, grapple, comfort     | `src/systems/player.ts`      |
-| Weapons and the wrist readout          | `src/systems/weapons.ts`     |
+| Weapon behaviour, wrist readout        | `src/systems/weapons.ts`     |
+| Weapon models                          | `src/systems/arsenal.ts`     |
+| BOOM! lettering                        | `src/fx/words.ts`            |
 | Fire, smoke, dust, sound               | `src/fx/`                    |
 
 ## Tests
@@ -74,5 +91,13 @@ bash tests/run.sh blast.mjs      # bring down the hotel
 bash tests/run.sh others.mjs     # bring down the other four
 bash tests/run.sh cost.mjs       # main-thread time per frame
 bash tests/run.sh live.mjs       # play the published site
+bash tests/run.sh tris.mjs       # triangles and draw calls
+bash tests/run.sh coplanar.mjs   # surfaces that would flicker
+bash tests/run.sh flicker.mjs && python tests/flicker.py   # flicker on screen (needs NumPy)
 bash tests/grapple.sh 0 20.6 -26.6   # grapple onto the hotel roof
 ```
+
+## Credits
+
+Lettering is set in [Bangers](https://fonts.google.com/specimen/Bangers) by
+Vernon Adams, used under the SIL Open Font License 1.1.

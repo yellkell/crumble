@@ -1,59 +1,77 @@
 import {
   BackSide,
-  DataTexture,
+  Color,
   DirectionalLight,
-  LinearFilter,
+  Group,
+  IcosahedronGeometry,
+  InstancedMesh,
   type Material,
+  Matrix4,
   Mesh,
-  MeshBasicMaterial,
-  RepeatWrapping,
-  RGBAFormat,
+  Quaternion,
+  ShaderMaterial,
   SphereGeometry,
-  SRGBColorSpace,
-  UnsignedByteType,
   Vector3,
 } from '@iwsdk/core';
-import { GeoBuilder, S } from './geo.js';
-import { GROUND_Y } from './city.js';
+import { GROUND_Y, TREES } from './city.js';
+import { DOTS, HAZE, INK } from './comic.js';
+import { GeoBuilder, makeHull, S } from './geo.js';
+import { SUN_DIR } from './light.js';
 
 export const ROAD = 6;
-export const SUN_DIR = new Vector3(0.8, 0.66, 0.2).normalize();
+const FAR = 170;
+const CORNER = 2.2;
+const KERB = 0.3;
 
-/** Roads, kerbs, markings and pavement, all in one draw call. */
+const ROADWAY = 0x7d79b8;
+const PAVEMENT = 0xffe0b8;
+const KERBSTONE = 0xffffff;
+
+/** Roads, rounded kerbs and pavement, all in one draw call. */
 export function buildStreets(material: Material): Mesh {
-  const g = new GeoBuilder();
-  const far = 170;
-  g.box(far * 2, 0.2, far * 2, 0, -0.1, 0, 0x57585a, S.Asphalt);
-  // Four pavement quadrants.
+  const g = new GeoBuilder().plain();
+  g.quad([-FAR, 0, FAR], [FAR, 0, FAR], [FAR, 0, -FAR], [-FAR, 0, -FAR], ROADWAY, S.Asphalt);
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      const w = far - ROAD;
-      const cx = sx * (ROAD + w / 2);
-      const cz = sz * (ROAD + w / 2);
-      g.box(w, GROUND_Y, w, cx, GROUND_Y / 2, cz, 0xa9a59d);
-      g.box(w, 0.02, 0.28, cx, GROUND_Y + 0.004, sz * (ROAD + 0.14), 0xc9c5bb);
-      g.box(0.28, 0.02, w, sx * (ROAD + 0.14), GROUND_Y + 0.004, cz, 0xc9c5bb);
-      // Paving joints near the junction.
-      for (let i = 1; i < 14; i++) {
-        g.box(0.03, 0.012, 4.2, sx * (ROAD + i * 3), GROUND_Y + 0.004, sz * (ROAD + 2.2), 0x7d7a74);
-        g.box(4.2, 0.012, 0.03, sx * (ROAD + 2.2), GROUND_Y + 0.004, sz * (ROAD + i * 3), 0x7d7a74);
+      // Outline of one block: along the kerb, round the corner, along the other kerb.
+      const line: [number, number, number, number][] = [[FAR, ROAD, 0, 1]];
+      for (let i = 0; i <= 8; i++) {
+        const a = (i / 8) * (Math.PI / 2);
+        line.push([ROAD + CORNER - Math.sin(a) * CORNER, ROAD + CORNER - Math.cos(a) * CORNER, Math.sin(a), Math.cos(a)]);
       }
+      line.push([ROAD, FAR, 1, 0]);
+      const y = GROUND_Y;
+      const flip = sx * sz < 0;
+      const put = (a: [number, number, number], b: [number, number, number], c: [number, number, number], d: [number, number, number],
+        color: number, kind: number, sides: number) => {
+        const w = [a, b, c, d].map(([px, py, pz]): [number, number, number] => [px * sx, py, pz * sz]);
+        if (flip) g.quad(w[1], w[0], w[3], w[2], color, kind, sides);
+        else g.quad(w[0], w[1], w[2], w[3], color, kind, sides);
+      };
+      for (let i = 0; i + 1 < line.length; i++) {
+        const [ax, az, anx, anz] = line[i];
+        const [bx, bz, bnx, bnz] = line[i + 1];
+        const inA: [number, number, number] = [ax + anx * KERB, y, az + anz * KERB];
+        const inB: [number, number, number] = [bx + bnx * KERB, y, bz + bnz * KERB];
+        g.inked();
+        put([ax, 0, az], [bx, 0, bz], [bx, y, bz], [ax, y, az], KERBSTONE, S.Stone, 5);
+        put([ax, y, az], [bx, y, bz], inB, inA, KERBSTONE, S.Stone, 5);
+        g.plain();
+        // Pavement inside the bend, fanned from its centre.
+        const hub: [number, number, number] = [ROAD + CORNER, y, ROAD + CORNER];
+        if (i > 0 && i + 2 < line.length) put(inA, inB, hub, hub, PAVEMENT, S.Paving, 0);
+      }
+      const k = ROAD + KERB;
+      const c = ROAD + CORNER;
+      put([FAR, y, k], [c, y, k], [c, y, c], [FAR, y, c], PAVEMENT, S.Paving, 0);
+      put([c, y, c], [k, y, c], [k, y, FAR], [c, y, FAR], PAVEMENT, S.Paving, 0);
+      put([FAR, y, c], [c, y, c], [c, y, FAR], [FAR, y, FAR], PAVEMENT, S.Paving, 0);
     }
   }
-  const white = 0xe9e6dc;
-  const yellow = 0xe0ae2c;
-  for (let i = 0; i < 9; i++) {
-    const o = -4.9 + i * 1.22;
-    g.box(0.62, 0.012, 2.6, o, 0.006, 8.0, white).box(0.62, 0.012, 2.6, o, 0.006, -8.0, white);
-    g.box(2.6, 0.012, 0.62, 8.0, 0.006, o, white).box(2.6, 0.012, 0.62, -8.0, 0.006, o, white);
-  }
-  for (const s of [-1, 1]) {
-    g.box(0.12, 0.012, 130, -0.14, 0.006, s * 76, yellow).box(0.12, 0.012, 130, 0.14, 0.006, s * 76, yellow);
-    g.box(130, 0.012, 0.12, s * 76, 0.006, -0.14, yellow).box(130, 0.012, 0.12, s * 76, 0.006, 0.14, yellow);
-    g.box(5.4, 0.012, 0.35, s * -3, 0.006, s * 10, white).box(0.35, 0.012, 5.4, s * 10, 0.006, s * 3, white);
-  }
-  for (const [x, z] of [[-2.6, 4], [3.4, -13], [18, 1.6], [-20, 1.4]]) {
-    g.box(0.8, 0.012, 0.8, x, 0.006, z, 0x2f2f30, S.Smooth);
+  g.inked();
+  // Tree pits.
+  for (const [x, z] of TREES) {
+    g.box(1.7, 0.06, 1.7, x, GROUND_Y + 0.03, z, 0x3a2f6e, S.Smooth).box(1.4, 0.02, 1.4, x, GROUND_Y + 0.07, z, 0x8a4b2a);
   }
   const mesh = new Mesh(g.build(), material);
   mesh.name = 'streets';
@@ -61,22 +79,85 @@ export function buildStreets(material: Material): Mesh {
   return mesh;
 }
 
+/**
+ * Paint on the road. It lies in the road's own plane, so it is drawn after the
+ * road without writing depth and pulled forward by the GPU's depth offset;
+ * a few millimetres of real height would flicker in the distance.
+ */
+export function buildMarkings(material: Material): Mesh {
+  const g = new GeoBuilder();
+  const white = 0xffffff;
+  const yellow = 0xffd21f;
+  const flat = (w: number, d: number, x: number, z: number, color: number, y = 0) => g.quad(
+    [x - w / 2, y, z + d / 2], [x + w / 2, y, z + d / 2], [x + w / 2, y, z - d / 2], [x - w / 2, y, z - d / 2], color, S.Marking,
+  );
+  for (let i = 0; i < 9; i++) {
+    const o = -4.9 + i * 1.22;
+    flat(0.66, 2.7, o, 9.7, white);
+    flat(0.66, 2.7, o, -9.7, white);
+    flat(2.7, 0.66, 9.7, o, white);
+    flat(2.7, 0.66, -9.7, o, white);
+  }
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 18; i++) {
+      const o = s * (15 + i * 6);
+      flat(0.22, 3.4, 0, o, yellow);
+      flat(3.4, 0.22, o, 0, yellow);
+    }
+    flat(5.5, 0.4, s * -3, s * 11.8, white);
+    flat(0.4, 5.5, s * 11.8, s * 3, white);
+  }
+  for (const [x, z] of [[-2.6, 4], [3.4, -13], [18, 1.6], [-20, 1.4]]) {
+    g.lathe([[0.46, 0], [0, 0]], 20, x, 0, z, 0x5b56a0, S.Smooth).lathe([[0.34, 0], [0, 0]], 20, x, 0, z, 0x8f8ad0, S.Smooth);
+  }
+  const mesh = new Mesh(g.build(), material);
+  mesh.name = 'markings';
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
 /** Indestructible skyline that closes off the streets. */
 export function buildBackdrop(material: Material): Mesh {
   const g = new GeoBuilder();
-  const palette = [0xb7b0a4, 0x9c5a44, 0xc3c9cc, 0x8f979c, 0xcbb489, 0x7e8b94, 0xa8a39b, 0xb06f4d];
+  const palette = [0x5fc8ff, 0xb48cff, 0xff8fbf, 0xffc94d, 0x5fe0c0, 0x7fa4ff, 0xff9a6a, 0xd6a8ff];
   let seed = 77;
   const rnd = () => {
     seed = (seed * 16807) % 2147483647;
     return seed / 2147483647;
   };
+  const CELLS = [[S.Windows, 3.1, 3.5], [S.WindowsRibbon, 1.5, 3.6], [S.WindowsPier, 1.9, 3.4]] as const;
+  const shaft = (x: number, z: number, w: number, d: number, y0: number, h: number, color: number, style: number) => {
+    const [kind, cw, ch] = CELLS[style];
+    // Whole windows only: sizes snap to the grid, and the pattern starts at each corner.
+    const nw = Math.max(2, Math.round(w / cw)) * cw;
+    const nd = Math.max(2, Math.round(d / cw)) * cw;
+    const nh = Math.max(1, Math.round(h / ch)) * ch;
+    const off = Math.floor(rnd() * 40);
+    g.facade(nw, nh, nd, x, y0, z, color, kind, off * cw, off * ch);
+    return { nw, nd, top: y0 + nh };
+  };
   const tower = (x: number, z: number, w: number, d: number, h: number) => {
-    const c = palette[Math.floor(rnd() * palette.length)];
-    g.box(w, h, d, x, h / 2, z, c, S.Windows);
-    g.box(w + 0.5, 0.9, d + 0.5, x, h + 0.2, z, 0x9b968c);
-    g.box(w - 0.6, 0.3, d - 0.6, x, h + 0.62, z, 0x55524e, S.Asphalt);
-    if (rnd() > 0.45) g.box(w * 0.4, 3, d * 0.4, x + (rnd() - 0.5) * w * 0.3, h + 2, z, 0x8a867e);
-    if (rnd() > 0.75) g.box(0.25, 12, 0.25, x, h + 6, z, 0x3d4144, S.Smooth);
+    const color = palette[Math.floor(rnd() * palette.length)];
+    const style = Math.floor(rnd() * 3);
+    const base = 4.6;
+    g.box(w + 0.8, base, d + 0.8, x, base / 2, z, 0xfff0cc);
+    let { nw, nd, top } = shaft(x, z, w, d, base, h, color, style);
+    g.box(nw + 0.9, 0.8, nd + 0.9, x, top + 0.4, z, 0xfff0cc);
+    top += 0.8;
+    if (h > 26 && rnd() > 0.35) {
+      const upper = shaft(x, z, w * 0.62, d * 0.62, top, h * 0.32, color, style);
+      g.box(upper.nw + 0.7, 0.7, upper.nd + 0.7, x, upper.top + 0.35, z, 0xfff0cc);
+      top = upper.top + 0.7;
+    }
+    const roof = rnd();
+    if (roof > 0.72) {
+      g.lathe([[1.7, 0], [1.7, 3.4], [2.0, 3.4], [0, 5.2]], 14, x + 1.5, top + 1.4, z, 0xe88a3c, S.Smooth);
+      for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) g.box(0.3, 1.6, 0.3, x + 1.5 + a, top + 0.7, z + b, 0x3a2f6e);
+    } else if (roof > 0.4) {
+      g.box(nw * 0.34, 2.8, nd * 0.34, x + (rnd() - 0.5) * nw * 0.3, top + 1.4, z, 0xe3dcf5);
+    }
+    if (roof < 0.3 && h > 24) g.box(0.4, 11, 0.4, x, top + 5.5, z, 0x3a2f6e, S.Smooth).box(1.6, 0.3, 0.3, x, top + 8, z, 0x3a2f6e, S.Smooth);
   };
   for (let ring = 0; ring < 3; ring++) {
     for (let i = -7; i <= 7; i++) {
@@ -100,91 +181,110 @@ export function buildBackdrop(material: Material): Mesh {
   return mesh;
 }
 
-/** Baked sky: gradient, sun glow and fbm clouds in one equirect texture. */
+/** Sunburst sky, worked out per pixel by direction so its edges stay sharp. */
 export function buildSky(): Mesh {
-  const w = 1024;
-  const h = 256;
-  const data = new Uint8Array(w * h * 4);
-  const N = 64;
-  let seed = 4127;
-  const lattice = new Float32Array(N * N);
-  for (let i = 0; i < lattice.length; i++) {
-    seed = (seed * 16807) % 2147483647;
-    lattice[i] = seed / 2147483647;
-  }
-  const noise = (x: number, y: number) => {
-    const x0 = Math.floor(x);
-    const y0 = Math.floor(y);
-    let tx = x - x0;
-    let ty = y - y0;
-    tx = tx * tx * (3 - 2 * tx);
-    ty = ty * ty * (3 - 2 * ty);
-    const at = (i: number, j: number) => lattice[(j & (N - 1)) * N + (i & (N - 1))];
-    const a = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
-    const b = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
-    return a + (b - a) * ty;
-  };
-  const fbm = (x: number, y: number) =>
-    noise(x, y) * 0.5 + noise(x * 2.1 + 7, y * 2.1 + 3) * 0.26 +
-    noise(x * 4.3 + 1, y * 4.3 + 9) * 0.15 + noise(x * 8.7, y * 8.7) * 0.09;
-  for (let j = 0; j < h; j++) {
-    const el = (j / (h - 1)) * (Math.PI / 2);
-    const sy = Math.sin(el);
-    const cy = Math.cos(el);
-    for (let i = 0; i < w; i++) {
-      // Matches SphereGeometry's UV layout.
-      const az = (i / w) * Math.PI * 2;
-      const dx = -Math.cos(az) * cy;
-      const dz = Math.sin(az) * cy;
-      const t = Math.pow(1 - sy, 2.2);
-      let r = 66 + (196 - 66) * t;
-      let g = 128 + (217 - 128) * t;
-      let b = 206 + (236 - 206) * t;
-      const sun = Math.max(0, dx * SUN_DIR.x + sy * SUN_DIR.y + dz * SUN_DIR.z);
-      const glow = Math.pow(sun, 40) * 0.5 + Math.pow(sun, 900) * 2;
-      // Project onto a cloud plane so clouds foreshorten towards the horizon.
-      const k = 2.6 / (sy + 0.16);
-      const n = fbm(dx * k + 20, dz * k + 20);
-      let c = Math.min(1, Math.max(0, (n - 0.5) * 5));
-      c *= Math.min(1, sy * 7);
-      const shade = 0.86 + 0.14 * Math.min(1, Math.max(0, (0.72 - n) * 4));
-      r += (250 * shade - r) * c * 0.92 + glow * 120;
-      g += (249 * shade - g) * c * 0.92 + glow * 108;
-      b += (250 * shade - b) * c * 0.92 + glow * 76;
-      const o = (j * w + i) * 4;
-      data[o] = Math.min(255, r);
-      data[o + 1] = Math.min(255, g);
-      data[o + 2] = Math.min(255, b);
-      data[o + 3] = 255;
-    }
-  }
-  const tex = new DataTexture(data, w, h, RGBAFormat, UnsignedByteType);
-  tex.colorSpace = SRGBColorSpace;
-  tex.wrapS = RepeatWrapping;
-  tex.magFilter = tex.minFilter = LinearFilter;
-  tex.needsUpdate = true;
+  const mat = new ShaderMaterial({
+    side: BackSide,
+    depthWrite: false,
+    uniforms: {
+      uSun: { value: SUN_DIR },
+      uHaze: { value: new Color(HAZE) },
+      uInk: { value: new Color(INK) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSun; uniform vec3 uHaze; uniform vec3 uInk;
+      varying vec3 vDir;
+      ${DOTS}
+      void main() {
+        vec3 d = normalize(vDir);
+        vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), uSun));
+        vec3 up = cross(uSun, side);
+        float along = dot(d, uSun);
+        vec2 q = vec2(dot(d, side), dot(d, up));
+        float ang = acos(clamp(along, -1.0, 1.0));
+        // Rays: 14 wedges round the sun, opening with distance.
+        float turn = atan(q.y, q.x) / 6.28318 * 14.0;
+        float w = 14.0 / 6.28318 * fwidth(ang) / max(sin(ang), 0.02);
+        float ray = clamp((abs(fract(turn) - 0.5) - 0.25) / max(w, 1e-4) + 0.5, 0.0, 1.0);
+        vec3 deep = vec3(0.0, 0.30, 0.86);
+        vec3 light = vec3(0.02, 0.48, 0.96);
+        vec3 c = mix(deep, light, ray);
+        // Dots thicken towards the horizon until the sky is flat pale blue.
+        float el = asin(clamp(d.y, -1.0, 1.0));
+        vec2 grid = vec2(atan(d.z, d.x) * cos(clamp(el, 0.0, 1.2)), el);
+        c = mix(c, uHaze, dots(grid, 0.021, clamp(1.0 - el / 0.62, 0.0, 1.0)));
+        // Sun disc with an ink rim and a dotted corona.
+        float px = fwidth(ang);
+        c = mix(c, vec3(1.0, 0.86, 0.18), dots(grid, 0.021, clamp(1.0 - (ang - 0.1) / 0.2, 0.0, 1.0)));
+        c = mix(c, uInk, 1.0 - smoothstep(0.104 - px, 0.104 + px, ang));
+        c = mix(c, vec3(1.0, 0.72, 0.02), 1.0 - smoothstep(0.098 - px, 0.098 + px, ang));
+        c = mix(c, vec3(1.0, 0.95, 0.55), 1.0 - smoothstep(0.07 - px, 0.07 + px, length(vec2(q.x + 0.012, q.y - 0.012))));
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
   // Upper hemisphere only; the ground hides the rest.
-  const geo = new SphereGeometry(480, 48, 16, 0, Math.PI * 2, 0, Math.PI / 2);
-  const mesh = new Mesh(
-    geo,
-    new MeshBasicMaterial({ map: tex, side: BackSide, depthWrite: false, fog: false, toneMapped: false }),
-  );
+  const mesh = new Mesh(new SphereGeometry(480, 48, 16, 0, Math.PI * 2, 0, Math.PI / 2 + 0.1), mat);
   mesh.name = 'sky';
   mesh.renderOrder = -10;
-  mesh.position.y = -6;
   return mesh;
 }
 
+/** Cut-out clouds: real shapes with an outline, a long way off. */
+export function buildClouds(material: Material, outline: Material): Group {
+  const g = new GeoBuilder();
+  const puffs: [number, number, number, number][] = [
+    [0, 0, 0, 7], [7.5, -1, 1, 5.5], [-7.5, -0.8, -0.5, 5.8], [3.4, 4, -1, 5], [-3.2, 3.2, 1, 4.6], [13, -2.4, 0, 3.8], [-13.4, -2.2, 0, 4],
+  ];
+  for (const [x, y, z, r] of puffs) {
+    g.add(new IcosahedronGeometry(r, r > 4.7 ? 3 : 2), new Matrix4().makeScale(1, 0.86, 0.8).setPosition(x, y, z), 0xffffff, S.Cloud)
+      .ball(x, y, z, r * 0.93, r * 0.8, r * 0.74);
+  }
+  const geo = g.build();
+  // Flat-bottomed, the way they are drawn.
+  const p = geo.getAttribute('position');
+  for (let i = 0; i < p.count; i++) if (p.getY(i) < -3.4) p.setY(i, -3.4 + (p.getY(i) + 3.4) * 0.08);
+  const spots: [number, number, number, number][] = [
+    [-0.75, 230, 74, 1.5], [-0.25, 250, 96, 1.9], [0.45, 240, 66, 1.4], [1.25, 260, 88, 1.8], [2.0, 230, 70, 1.5], [2.7, 250, 100, 2.0],
+    [3.5, 240, 72, 1.6], [4.2, 255, 92, 1.7], [4.9, 235, 64, 1.3], [-1.3, 260, 110, 1.6],
+  ];
+  const mesh = new InstancedMesh(geo, material, spots.length);
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  spots.forEach(([a, r, y, s], i) => {
+    q.setFromAxisAngle(up, -a + Math.PI / 2 + Math.PI);
+    m.compose(new Vector3(Math.cos(a) * r, y, Math.sin(a) * r), q, new Vector3(s, s, s));
+    mesh.setMatrixAt(i, m);
+  });
+  const hull = new InstancedMesh(makeHull(geo), outline, spots.length);
+  hull.instanceMatrix = mesh.instanceMatrix;
+  mesh.name = 'clouds';
+  hull.name = 'ink-clouds';
+  mesh.frustumCulled = hull.frustumCulled = false;
+  const group = new Group();
+  group.name = 'clouds';
+  group.add(mesh, hull);
+  return group;
+}
+
 export function buildSun(mapSize: number): DirectionalLight {
-  const sun = new DirectionalLight(0xffe2b8, 3.3);
+  // Intensity pi makes a surface square to the sun read exactly 1 in the comic shader.
+  const sun = new DirectionalLight(0xffffff, Math.PI);
   sun.name = 'sun';
   sun.position.copy(SUN_DIR).multiplyScalar(90).add(new Vector3(-6, 0, -6));
   sun.target.position.set(-6, 0, -6);
   sun.castShadow = true;
   sun.shadow.mapSize.set(mapSize, mapSize);
   const c = sun.shadow.camera;
-  c.left = c.bottom = -46;
-  c.right = c.top = 46;
+  c.left = c.bottom = -48;
+  c.right = c.top = 48;
   c.near = 10;
   c.far = 190;
   sun.shadow.bias = -0.0006;

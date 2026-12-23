@@ -1,14 +1,15 @@
 import {
+  type BufferGeometry,
   Color,
   DynamicDrawUsage,
   InstancedMesh,
   type Material,
   Matrix4,
-  MeshStandardMaterial,
   Quaternion,
   Vector3,
 } from '@iwsdk/core';
-import { BAY, KIT, type MeshDef, type MeshName, type Opening, STOREY } from './kit.js';
+import { makeHull, withShadow } from './geo.js';
+import { BAY, KIT, type MeshDef, type MeshName, type Opening, STOREY, WALL_OFFSET } from './kit.js';
 
 export const Kind = {
   Column: 0,
@@ -52,6 +53,7 @@ interface Batch {
   name: MeshName;
   def: MeshDef;
   mesh: InstancedMesh;
+  hull?: InstancedMesh;
   used: number;
   dirtyMin: number;
   dirtyMax: number;
@@ -107,6 +109,7 @@ export class City {
   constructor(
     private readonly opaque: Material,
     private readonly glass: Material,
+    private readonly outline: Material,
     readonly rubbleCapacity: number,
   ) {}
 
@@ -136,6 +139,7 @@ export class City {
   ): number {
     const id = this.count++;
     const b = this.batchOf(name);
+    y += this.batches[b].def.lift ?? 0;
     this.kind[id] = kind;
     this.batch[id] = b;
     this.inst[id] = this.batches[b].used++;
@@ -176,21 +180,38 @@ export class City {
 
   /** Create the instanced meshes once every piece has been registered. */
   finish(): InstancedMesh[] {
+    const hulls: InstancedMesh[] = [];
     const rubble = [this.batchOf('rubbleA'), this.batchOf('rubbleB')];
     for (const r of rubble) this.batches[r].used = this.rubbleCapacity;
     for (const b of this.batches) {
       const glass = !!b.def.glass;
-      const mesh = new InstancedMesh(b.def.build(), glass ? this.glass : this.opaque, b.used);
+      const shape = b.def.build();
+      if (b.def.lift) shape.translate(0, -b.def.lift, 0);
+      const { geometry, range } = this.withStandIn(shape, b.def);
+      const mesh = new InstancedMesh(geometry, glass ? this.glass : this.opaque, b.used);
       mesh.name = `city-${b.name}`;
       mesh.instanceMatrix.setUsage(DynamicDrawUsage);
       mesh.frustumCulled = false;
-      mesh.castShadow = !glass;
+      mesh.castShadow = !glass && b.def.shadow !== false;
+      if (range) {
+        mesh.onBeforeShadow = () => geometry.setDrawRange(range[0], range[1]);
+        mesh.onAfterShadow = () => geometry.setDrawRange(0, range[0]);
+      }
       mesh.receiveShadow = !glass;
       if (glass) mesh.renderOrder = 2;
       mesh.setColorAt(0, tint.setHex(0xffffff));
       mesh.instanceMatrix.array.fill(0);
       b.mesh = mesh;
+      if (!b.def.outline) continue;
+      // The outline shell reads the same instance matrices, so it follows for free.
+      const hull = new InstancedMesh(makeHull(shape), this.outline, b.used);
+      hull.name = `ink-${b.name}`;
+      hull.instanceMatrix = mesh.instanceMatrix;
+      hull.frustumCulled = false;
+      hulls.push(hull);
+      b.hull = hull;
     }
+    for (const r of rubble) this.drawUpTo(this.batches[r], 0);
     for (const { b, id } of this.pending) {
       this.batches[b].mesh.setColorAt(
         this.inst[id],
@@ -199,7 +220,29 @@ export class City {
       this.setMatrix(id, this.home, id * 16);
     }
     this.pending.length = 0;
-    return this.batches.map((b) => b.mesh);
+    return [...this.batches.map((b) => b.mesh), ...hulls];
+  }
+
+  private withStandIn(shape: BufferGeometry, def: MeshDef): { geometry: BufferGeometry; range?: [number, number] } {
+    if (!def.shadow) return { geometry: shape };
+    const proxy = def.shadow().build();
+    if (def.lift) proxy.translate(0, -def.lift, 0);
+    const { geometry, main, shadow } = withShadow(shape, proxy);
+    return { geometry, range: [main, shadow] };
+  }
+
+  /** Instances past `n` are not drawn at all. */
+  private drawUpTo(b: Batch, n: number): void {
+    b.mesh.count = n;
+    if (b.hull) b.hull.count = n;
+  }
+
+  clearRubble(): void {
+    for (let which = 0; which < 2; which++) {
+      const batch = this.rubbleBatch(which);
+      for (let i = 0; i < this.rubbleCapacity; i++) this.hideInstance(batch, i);
+      this.drawUpTo(this.batches[batch], 0);
+    }
   }
 
   rubbleBatch(which: number): number {
@@ -215,6 +258,7 @@ export class City {
     const arr = b.mesh.instanceMatrix.array;
     const o = inst * 16;
     for (let i = 0; i < 16; i++) arr[o + i] = src[offset + i];
+    if (inst >= b.mesh.count) this.drawUpTo(b, inst + 1);
     if (inst < b.dirtyMin) b.dirtyMin = inst;
     if (inst > b.dirtyMax) b.dirtyMax = inst;
   }
@@ -292,35 +336,31 @@ export class City {
   }
 }
 
-export function makeGlassMaterial(): MeshStandardMaterial {
-  return new MeshStandardMaterial({
-    color: 0x3f5a68,
-    roughness: 0.08,
-    metalness: 0.55,
-    transparent: true,
-    opacity: 0.46,
-    depthWrite: false,
-  });
-}
+type Topping = 'hotelCornice' | 'brickCornice' | 'officeCornice' | 'hotelCap' | 'brickCap' | 'officeCap';
 
 interface Style {
   name: string;
   wall: MeshName;
   ground: MeshName;
+  /** Columns on the façade; the ones inside are plain. */
+  pier: MeshName;
+  cornice: Topping;
+  cap: Topping;
   tint: number;
-  columnTint: number;
-  slabTint: number;
+  /** Paint colour of the shopfronts. */
+  groundTint: number;
   rooms: MeshName[];
-  cornice: boolean;
   /** Load multiple a column survives. Lower buckles sooner. */
   safety: number;
 }
 
-const GLASS_HALF: Partial<Record<MeshName, { w: number; h: number; y: number }>> = {
-  hotelWall: { w: 3.0, h: 2.1, y: 0.23 },
-  storefront: { w: 3.2, h: 2.35, y: -0.225 },
-  brickWall: { w: 1.9, h: 1.9, y: 0.2 },
-  officeWall: { w: 3.9, h: 2.2, y: 0.25 },
+/** Pane behind each wall's opening. Arched heads hide its square corners. */
+const PANE: Partial<Record<MeshName, { w: number; h: number; y: number }>> = {
+  hotelWall: { w: 2.6, h: 2.0, y: 0.2 },
+  lobby: { w: 2.84, h: 2.52, y: -0.14 },
+  storefront: { w: 3.0, h: 2.24, y: 0.0 },
+  brickWall: { w: 1.9, h: 1.91, y: 0.2 },
+  officeWall: { w: 3.2, h: 2.28, y: 0.25 },
 };
 
 export const GROUND_Y = 0.15;
@@ -361,9 +401,11 @@ function addBuilding(
     for (let iz = 0; iz <= nz; iz++) {
       for (let ix = 0; ix <= nx; ix++) {
         const p = iz * (nx + 1) + ix;
+        const outer = ix === 0 || iz === 0 || ix === nx || iz === nz;
+        const half = outer ? 0.36 : 0.26;
         b.col[f * pts + p] = city.add(
-          'column', Kind.Column, ox + ix * BAY, mid, oz + iz * BAY, 0,
-          [0.32, STOREY / 2, 0.32], 3, 100, style.columnTint, { ...o, floor: f, cell: p },
+          outer ? style.pier : 'column', Kind.Column, ox + ix * BAY, mid, oz + iz * BAY, 0,
+          [half, STOREY / 2, half], 3, 100, outer ? style.tint : 0xffffff, { ...o, floor: f, cell: p },
         );
       }
     }
@@ -377,12 +419,18 @@ function addBuilding(
         const cz = oz + (iz + 0.5) * BAY;
         b.slab[level * nx * nz + c] = city.add(
           top ? 'roof' : 'slab', Kind.Slab, cx, y0 + STOREY - 0.12, cz, 0,
-          [BAY / 2, 0.15, BAY / 2], 12, 105, style.slabTint, { ...o, floor: level, cell: c },
+          [BAY / 2, 0.15, BAY / 2], 12, 105, 0xffffff, { ...o, floor: level, cell: c },
         );
         const edge = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
         if (edge && (f > 0 || hash(c, 3) > 0.3)) {
           const room = style.rooms[Math.floor(hash(c, f, b.id) * style.rooms.length)];
-          const spin = Math.floor(hash(f, c, 9) * 4) * (Math.PI / 2);
+          // Partitions back onto the inside of the building, never onto a window.
+          const inward: number[] = [];
+          if (iz > 0) inward.push(0);
+          if (ix > 0) inward.push(1);
+          if (iz < nz - 1) inward.push(2);
+          if (ix < nx - 1) inward.push(3);
+          const spin = inward[Math.floor(hash(f, c, 9) * inward.length)] * (Math.PI / 2);
           city.add(
             room, Kind.Decor, cx, y0 + 0.02, cz, spin,
             [1.7, 0.6, 1.7], 0.6, 14, 0xffffff, { ...o, floor: f, cell: c },
@@ -392,11 +440,11 @@ function addBuilding(
     }
     // Façades. Side 0:+Z 1:+X 2:-Z 3:-X
     const wall = f === 0 ? style.ground : style.wall;
-    const wallTint = f === 0 && style.ground === 'storefront' ? 0xffffff : style.tint;
+    const wallTint = f === 0 ? style.groundTint : style.tint;
     for (let side = 0; side < 4; side++) {
       const n = side % 2 === 0 ? nx : nz;
       for (let i = 0; i < n; i++) {
-        const off = 0.12;
+        const off = WALL_OFFSET;
         const along = (i + 0.5) * BAY;
         const wx = side === 1 ? ox + nx * BAY + off : side === 3 ? ox - off : ox + along;
         const wz = side === 0 ? oz + nz * BAY + off : side === 2 ? oz - off : oz + along;
@@ -405,27 +453,27 @@ function addBuilding(
         const ciz = side === 0 ? nz - 1 : side === 2 ? 0 : i;
         const c = ciz * nx + cix;
         const id = city.add(
-          wall, Kind.Wall, wx, mid, wz, ry, [BAY / 2, STOREY / 2, 0.22], 6, 62, wallTint,
+          wall, Kind.Wall, wx, mid, wz, ry, [BAY / 2, STOREY / 2, 0.17], 6, 62, wallTint,
           { ...o, floor: f, cell: c, side },
         );
-        const g = GLASS_HALF[wall]!;
+        const g = PANE[wall]!;
         city.add(
           'glass', Kind.Glass, wx, mid + g.y, wz, ry, [g.w / 2, g.h / 2, 0.03], 0.15, 1, 0xffffff,
           { ...o, floor: f, cell: c, attach: id, side, scale: [g.w, g.h, 0.03] },
         );
-        if (top && style.cornice) {
+        if (top) {
           city.add(
-            'cornice', Kind.Roof, wx, y0 + STOREY, wz, ry, [BAY / 2, 0.55, 0.4], 2.5, 45, style.tint,
+            style.cornice, Kind.Roof, wx, y0 + STOREY, wz, ry, [BAY / 2, KIT[style.cornice].lift + 0.02, 0.32], 2.5, 45, style.tint,
             { ...o, floor: floors, cell: c, side },
           );
         }
       }
     }
-    if (top && style.cornice) {
+    if (top) {
       for (const [ix, iz] of [[0, 0], [nx, 0], [0, nz], [nx, nz]]) {
         const c = Math.min(iz, nz - 1) * nx + Math.min(ix, nx - 1);
         city.add(
-          'cap', Kind.Roof, ox + ix * BAY, y0 + STOREY, oz + iz * BAY, 0, [0.6, 0.6, 0.6], 1.5, 45,
+          style.cap, Kind.Roof, ox + ix * BAY, y0 + STOREY, oz + iz * BAY, 0, [0.5, KIT[style.cap].lift + 0.02, 0.5], 1.5, 45,
           style.tint, { ...o, floor: floors, cell: c },
         );
       }
@@ -445,100 +493,119 @@ function roofProp(
   );
 }
 
+/** Closest wall of a building on one side and storey, for hanging signs on. */
+function wallAt(city: City, b: Building, f: number, side: number, x: number, z: number): number {
+  let best = -1;
+  let bestD = Infinity;
+  for (const id of b.pieces) {
+    if (city.kind[id] !== Kind.Wall || city.floor[id] !== f || city.side[id] !== side) continue;
+    const d = Math.hypot(city.x[id] - x, city.z[id] - z);
+    if (d < bestD) {
+      bestD = d;
+      best = id;
+    }
+  }
+  return best;
+}
+
+/** Something mounted on a façade: it falls when its wall does. */
+function hang(
+  city: City, b: Building, name: MeshName, f: number, side: number, x: number, y: number, z: number, ry: number,
+  half: [number, number, number], mass: number,
+): void {
+  city.add(name, Kind.Sign, x, y, z, ry, half, mass, 50, 0xffffff, { building: b.id, floor: f, attach: wallAt(city, b, f, side, x, z) });
+}
+
+export const TREES: readonly (readonly [number, number])[] = [
+  [-11.6, -8.1], [-25.4, -8.1], [-31, -8], [14, -8.2], [26, -8], [-8.2, -19], [8.3, -15],
+  [14, 9], [20, 13], [15, 18], [24, 20], [-14, 8.2], [-28, 8.4], [30, 11],
+];
+
 /** The whole map: one intersection with five destructible buildings. */
 export function buildCity(city: City): void {
+  const shopY = GROUND_Y + STOREY / 2 + 1.32;
   const hotel = addBuilding(city, {
-    name: 'Halcyon Hotel', wall: 'hotelWall', ground: 'storefront', tint: 0xffffff,
-    columnTint: 0xffffff, slabTint: 0xffffff, rooms: ['bedroom', 'bedroom', 'lounge'],
-    cornice: true, safety: 1.42,
+    name: 'Halcyon Hotel', wall: 'hotelWall', ground: 'lobby', pier: 'hotelPier', cornice: 'hotelCornice', cap: 'hotelCap',
+    tint: 0xffffff, groundTint: 0xffffff, rooms: ['bedroom', 'bedroom', 'lounge'], safety: 1.42,
   }, -26.5, -26.5, 4, 4, 6);
-  const wallAt = (f: number, side: number, x: number, z: number) => {
-    let best = -1;
-    let bestD = Infinity;
-    for (const id of hotel.pieces) {
-      if (city.kind[id] !== Kind.Wall || city.floor[id] !== f || city.side[id] !== side) continue;
-      const d = Math.hypot(city.x[id] - x, city.z[id] - z);
-      if (d < bestD) {
-        bestD = d;
-        best = id;
-      }
-    }
-    return best;
-  };
-  // Blade sign hangs off the corner nearest the spawn point.
-  city.add(
-    'hotelSign', Kind.Sign, -9.35, GROUND_Y + STOREY * 3.9, -10.9, 0, [0.95, 4.2, 0.22], 2.2, 55, 0xffffff,
-    { building: hotel.id, floor: 3, attach: wallAt(3, 1, -10.5, -12.5) },
-  );
-  city.add(
-    'hotelName', Kind.Sign, -18.5, GROUND_Y + STOREY + 0.1, -9.75, 0, [4.3, 0.65, 0.5], 1.6, 50, 0xffffff,
-    { building: hotel.id, floor: 1, attach: wallAt(1, 0, -16.5, -10.5) },
-  );
-  roofProp(city, hotel, 'aircon', 1, 1, [0.9, 0.55, 0.65], 0.6, 0.8);
-  roofProp(city, hotel, 'aircon', 2, 1, [0.9, 0.55, 0.65], 0.6, 0.8);
+  // Blade sign beside the corner nearest the spawn point, canopy over the doors.
+  hang(city, hotel, 'hotelSign', 3, 1, -8.95, GROUND_Y + STOREY * 3.9, -11.5, 0, [0.95, 4.1, 0.22], 2.2);
+  hang(city, hotel, 'hotelName', 0, 0, -18.5, GROUND_Y + 3.42, -9.75, 0, [4.3, 0.65, 0.8], 1.6);
+  roofProp(city, hotel, 'aircon', 1, 1, [0.9, 0.55, 0.65], 0.62, 0.8);
+  roofProp(city, hotel, 'aircon', 2, 1, [0.9, 0.55, 0.65], 0.62, 0.8);
 
   const brick = addBuilding(city, {
-    name: 'Foundry Lofts', wall: 'brickWall', ground: 'storefront', tint: 0xffffff,
-    columnTint: 0xb9a08c, slabTint: 0xe8ddd0, rooms: ['lounge', 'bedroom'],
-    cornice: true, safety: 1.36,
+    name: 'Foundry Lofts', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    tint: 0xff4a35, groundTint: 0x2fb4ff, rooms: ['lounge', 'bedroom'], safety: 1.36,
   }, 11, -24, 3, 3, 4);
-  roofProp(city, brick, 'waterTower', 1, 1, [1.4, 2.4, 1.4], 2.45, 4);
+  roofProp(city, brick, 'waterTower', 1, 1, [1.4, 2.4, 1.4], 2.47, 4);
+  hang(city, brick, 'bookSign', 0, 0, 17, shopY, -11.55, 0, [1.3, 0.3, 0.06], 0.1);
+  hang(city, brick, 'bookSign', 0, 3, 10.55, shopY, -18, -Math.PI / 2, [1.3, 0.3, 0.06], 0.1);
+  for (let f = 1; f < 4; f++) {
+    const y = GROUND_Y + f * STOREY + 0.72;
+    hang(city, brick, 'fireEscape', f, 0, 21, y, -11.85, 0, [1.5, 0.6, 0.6], 0.4);
+    hang(city, brick, 'fireEscape', f, 3, 10.85, y, -14, -Math.PI / 2, [1.5, 0.6, 0.6], 0.4);
+  }
 
   const office = addBuilding(city, {
-    name: 'Northline Tower', wall: 'officeWall', ground: 'officeWall', tint: 0xffffff,
-    columnTint: 0xcfd3d6, slabTint: 0xd9dde0, rooms: ['office'],
-    cornice: false, safety: 1.4,
+    name: 'Northline Tower', wall: 'officeWall', ground: 'officeWall', pier: 'officePier', cornice: 'officeCornice', cap: 'officeCap',
+    tint: 0xffffff, groundTint: 0xffffff, rooms: ['office'], safety: 1.4,
   }, -24, 11, 3, 3, 8);
-  roofProp(city, office, 'aircon', 0, 0, [0.9, 0.55, 0.65], 0.6, 0.8);
-  roofProp(city, office, 'aircon', 2, 1, [0.9, 0.55, 0.65], 0.6, 0.8);
+  roofProp(city, office, 'aircon', 0, 0, [0.9, 0.55, 0.65], 0.62, 0.8);
+  roofProp(city, office, 'aircon', 1, 2, [0.9, 0.55, 0.65], 0.62, 0.8);
+  city.add(
+    'officeName', Kind.Roof, -11.85, GROUND_Y + 8 * STOREY + 1.28, 17, Math.PI / 2, [4.9, 0.7, 0.12], 0.6, 40, 0xffffff,
+    { building: office.id, floor: 8, cell: 5 },
+  );
 
-  addBuilding(city, {
-    name: 'Ochre Row', wall: 'brickWall', ground: 'storefront', tint: 0xffd9a0,
-    columnTint: 0xc9b38c, slabTint: 0xe8ddd0, rooms: ['bedroom', 'lounge'],
-    cornice: true, safety: 1.36,
+  const ochre = addBuilding(city, {
+    name: 'Ochre Row', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    tint: 0xff62a5, groundTint: 0xffd633, rooms: ['bedroom', 'lounge'], safety: 1.36,
   }, -44, -23.5, 3, 3, 3);
-  addBuilding(city, {
-    name: 'Corner Shop', wall: 'brickWall', ground: 'storefront', tint: 0xd8e6ff,
-    columnTint: 0xc0b8ac, slabTint: 0xe8ddd0, rooms: ['lounge'],
-    cornice: true, safety: 1.32,
+  hang(city, ochre, 'cafeSign', 0, 0, -38, shopY, -11.05, 0, [1.1, 0.3, 0.06], 0.1);
+  const shop = addBuilding(city, {
+    name: 'Corner Shop', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    tint: 0xa06bff, groundTint: 0xff5a8f, rooms: ['lounge'], safety: 1.32,
   }, 28, -20, 3, 2, 2);
+  hang(city, shop, 'bakerySign', 0, 0, 34, shopY, -11.55, 0, [1.4, 0.3, 0.06], 0.1);
 
-  // Street furniture and traffic.
+  // Traffic.
   const cars: [number, number, number, number][] = [
-    [-15, -3.2, Math.PI / 2, 0xf2a81d],
-    [-24, -3.1, Math.PI / 2, 0x7b2230],
-    [-3.2, -14, 0, 0x39505c],
-    [16, -3.2, Math.PI / 2, 0xdfe3e6],
-    [24, 3.2, -Math.PI / 2, 0xf2a81d],
-    [3.2, -20, Math.PI, 0x274b7a],
-    [-3.2, 15, 0, 0xe8e2d4],
-    [3.2, 22, Math.PI, 0x5b6a4a],
-    [-34, 3.2, -Math.PI / 2, 0xb8bfc4],
+    [-15, -3.2, Math.PI / 2, 0xffc400],
+    [-24, -3.1, Math.PI / 2, 0xe8303f],
+    [-3.2, -14, 0, 0x12b0a0],
+    [16, -3.2, Math.PI / 2, 0xffffff],
+    [24, 3.2, -Math.PI / 2, 0xffc400],
+    [3.2, -20, Math.PI, 0x2f7bff],
+    [3.2, 22, Math.PI, 0x7ddc3a],
+    [-34, 3.2, -Math.PI / 2, 0xff5fa2],
   ];
-  for (const [x, z, ry, c] of cars) {
-    city.add('car', Kind.Prop, x, 0.72, z, ry, [0.93, 0.7, 2.3], 1.4, 26, c);
+  for (const [x, z, ry, c] of cars) city.add('car', Kind.Prop, x, 0.72, z, ry, [0.93, 0.7, 2.25], 1.4, 26, c);
+  for (const [x, z, ry, c] of [[-3.3, 15, 0, 0xff8a3c], [34, -3.3, Math.PI / 2, 0x2fb4ff]] as const) {
+    city.add('van', Kind.Prop, x, 0.76, z, ry, [1.0, 1.2, 2.55], 2.2, 32, c);
   }
+  // Street furniture.
   const lampSpots: [number, number, number][] = [
     [-7, -7.1, Math.PI / 4], [7, -7.1, -Math.PI / 4], [-7, 7.1, Math.PI * 0.75],
     [-22, -7, 0], [22, -7, 0], [-22, 7, Math.PI], [22, 7, Math.PI], [-7, -24, Math.PI / 2], [7, -28, -Math.PI / 2],
   ];
-  for (const [x, z, ry] of lampSpots) {
-    city.add('lamp', Kind.Prop, x, GROUND_Y + 3.5, z, ry, [0.2, 3.5, 0.2], 0.3, 18);
-  }
-  for (const [x, z, ry] of [[-6.6, 7.8, Math.PI], [6.6, -7.9, 0], [-7.8, -6.6, Math.PI / 2]] as const) {
+  for (const [x, z, ry] of lampSpots) city.add('lamp', Kind.Prop, x, GROUND_Y + 3.5, z, ry, [0.2, 3.5, 0.2], 0.3, 18);
+  for (const [x, z, ry] of [[-6.8, 8.4, Math.PI], [6.8, -8.4, 0], [-8.4, -6.8, Math.PI / 2]] as const) {
     city.add('signal', Kind.Prop, x, GROUND_Y + 2.3, z, ry, [0.25, 2.3, 0.25], 0.2, 16);
   }
-  const trees: [number, number][] = [
-    [-11.6, -8.1], [-25.4, -8.1], [-31, -8], [14, -8.2], [26, -8], [-8.2, -19], [8.3, -15],
-    [14, 9], [20, 13], [15, 18], [24, 20], [-14, 8.2], [-28, 8.4], [30, 11],
-  ];
-  for (const [x, z] of trees) {
+  for (const [x, z] of TREES) {
     const s = 0.9 + hash(x, z) * 0.45;
     city.add(
       'tree', Kind.Prop, x, GROUND_Y + 3 * s, z, hash(z, x) * 6, [0.35, 3 * s, 0.35], 0.5, 20, 0xffffff,
       { scale: [s, s, s] },
     );
   }
-  city.add('hydrant', Kind.Prop, -7.2, GROUND_Y + 0.3, -9.4, 0, [0.25, 0.4, 0.2], 0.1, 10);
-  city.add('hydrant', Kind.Prop, 15.5, GROUND_Y + 0.3, 7.3, 0, [0.25, 0.4, 0.2], 0.1, 10);
+  const small = (name: MeshName, y: number, half: [number, number, number], spots: readonly (readonly [number, number, number])[]) => {
+    for (const [x, z, ry] of spots) city.add(name, Kind.Prop, x, GROUND_Y + y, z, ry, half, 0.12, 10);
+  };
+  small('hydrant', 0.32, [0.25, 0.4, 0.2], [[-7.3, -9.4, 0.4], [15.5, 7.3, 0]]);
+  small('bench', 0.46, [0.95, 0.45, 0.35], [[-20, -8.6, 0], [17.5, -9, 0], [9.2, -20.5, -Math.PI / 2], [18, 8.8, Math.PI], [-18.5, 8.8, Math.PI]]);
+  small('bin', 0.48, [0.3, 0.45, 0.3], [[-18.4, -8.7, 0], [7.4, -11, 0], [19.6, 8.8, 0], [-8.8, 7.6, 0]]);
+  small('mailbox', 0.62, [0.28, 0.6, 0.28], [[8.6, -7.5, 0], [-29, -7.6, 0]]);
+  small('planter', 0.4, [0.55, 0.5, 0.55], [[-14.2, -9, 0], [-22.8, -9, 0], [13, -9.4, 0], [30, -9.4, 0], [-10.2, 13, 0], [-10.2, 21, 0]]);
 }

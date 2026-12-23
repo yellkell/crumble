@@ -4,6 +4,7 @@ import {
   type DirectionalLight,
   type Entity,
   Group,
+  type Material,
   Matrix4,
   Object3D,
   PhysicsBody,
@@ -14,9 +15,10 @@ import {
   Quaternion,
   Vector3,
 } from '@iwsdk/core';
-import { type Building, buildCity, City, GROUND_Y, Kind, makeGlassMaterial, Status } from '../city/city.js';
-import { makeCityMaterial, makeNoiseTexture } from '../city/geo.js';
-import { buildBackdrop, buildSky, buildStreets, buildSun, ROAD } from '../city/scenery.js';
+import { type Building, buildCity, City, GROUND_Y, Kind, Status } from '../city/city.js';
+import { makeComicMaterial, makeGlassMaterial, makeHullMaterial, setPen } from '../city/comic.js';
+import { makeNoiseTexture } from '../city/noise.js';
+import { buildBackdrop, buildClouds, buildMarkings, buildSky, buildStreets, buildSun, ROAD } from '../city/scenery.js';
 import { clusterKey, effectiveCapacity, findUnsupported, solveLoads } from '../city/structure.js';
 import { STOREY } from '../city/kit.js';
 import { Audio } from '../fx/audio.js';
@@ -98,6 +100,9 @@ export class DestructionSystem extends createSystem({
   city!: City;
   fx!: Fx;
   readonly audio = new Audio();
+  /** Shared by the weapons, so everything is drawn by the same hand. */
+  comic!: Material;
+  outline!: Material;
   private sun!: DirectionalLight;
   private readonly bodies: Body[] = [];
   private readonly spawns: Spawn[] = [];
@@ -119,21 +124,30 @@ export class DestructionSystem extends createSystem({
   /** Set by PlayerSystem so blasts can shove the player. */
   onBlast?: (x: number, y: number, z: number, radius: number, power: number) => void;
   onRebuild?: () => void;
+  onDown?: (name: string) => void;
 
   init(): void {
+    // Headsets show fewer pixels per degree of view than they do per millimetre: finer pen, coarser dots.
+    if (IS_HEADSET) setPen(0.0021, 0.0135);
     const noise = makeNoiseTexture();
-    const material = makeCityMaterial(noise);
-    this.city = new City(material, makeGlassMaterial(), RUBBLE);
+    const material = (this.comic = makeComicMaterial(noise));
+    this.outline = makeHullMaterial();
+    const paint = makeComicMaterial(noise);
+    paint.polygonOffset = true;
+    paint.polygonOffsetFactor = -2;
+    paint.polygonOffsetUnits = -8;
+    paint.depthWrite = false;
+    this.city = new City(material, makeGlassMaterial(), this.outline, RUBBLE);
     buildCity(this.city);
 
     const root = new Group();
     root.name = 'city';
     this.world.createTransformEntity(root, { persistent: true });
     root.add(...this.city.finish());
-    root.add(buildStreets(material), buildBackdrop(material), buildSky());
+    root.add(buildStreets(material), buildMarkings(paint), buildBackdrop(material), buildSky(), buildClouds(material, this.outline));
     this.sun = buildSun(IS_HEADSET ? 1024 : 2048);
     root.add(this.sun, this.sun.target);
-    this.fx = new Fx(root, IS_HEADSET ? 0.6 : 1);
+    this.fx = new Fx(root, IS_HEADSET ? 0.6 : 1, material);
 
     // The shadow map is redrawn only while something moves.
     this.renderer.shadowMap.autoUpdate = false;
@@ -283,7 +297,7 @@ export class DestructionSystem extends createSystem({
           spin: [v1.z * spin, rand(-1, 1), -v1.x * spin],
         });
         this.claim(id);
-        if (c.batches[c.batch[id]].name === 'car') {
+        if (c.batches[c.batch[id]].def.fuel) {
           this.fx.fire(c.x[id], 0.8, c.z[id], 9, 1.1);
           this.explodeLater(rand(0.35, 0.9), c.x[id], 0.8, c.z[id], 2.7, 120);
         }
@@ -334,6 +348,8 @@ export class DestructionSystem extends createSystem({
       b.lost += c.mass[id];
       if (!b.down && b.lost > b.mass * 0.7) {
         b.down = true;
+        this.fx.flattened(b.ox + b.nx * 2, GROUND_Y + 7 + b.floors, b.oz + b.nz * 2);
+        this.onDown?.(b.name);
         this.score += Math.round(b.mass) * 20;
       }
     }
@@ -671,6 +687,7 @@ export class DestructionSystem extends createSystem({
         }
         if (b.strain[i] >= 1) {
           this.audio.play('crack', c.x[id], c.y[id], c.z[id], 1.4, 0.7);
+          this.fx.krak(c.x[id], c.y[id], c.z[id]);
           this.pulverise(id, c.home, id * 16, rand(-2, 2), 1, rand(-2, 2), 2);
           this.markDirty(b, 0.05);
         }
@@ -733,6 +750,7 @@ export class DestructionSystem extends createSystem({
           if (jolt > 2.6 || (b.age > 0.6 && speed < 0.6)) {
             this.fx.dust(p.x, Math.max(0.6, p.y - b.hy), p.z, 3.4, 9, b.hx);
             this.audio.play('boom', p.x, p.y, p.z, 0.75, 0.62, 0.1);
+            this.fx.crash(p.x, p.y, p.z);
             this.audio.play('rumble', p.x, p.y, p.z, 1.3, 1, 0.45);
             this.fracture(b, jolt);
             moving = true;
@@ -801,7 +819,7 @@ export class DestructionSystem extends createSystem({
     this.spawns.length = 0;
     this.blasts.length = 0;
     for (const b of this.bodies) this.release(b, b.inst >= 0);
-    for (let k = 0; k < 2; k++) for (let i = 0; i < RUBBLE; i++) c.hideInstance(c.rubbleBatch(k), i);
+    c.clearRubble();
     this.fx.clear();
     this.rebuildFrom ??= new Float32Array(c.count * 16);
     this.rebuildIds.length = 0;
