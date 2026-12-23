@@ -47,6 +47,14 @@ outer city, which never breaks. Hook near a roof edge to land on the roof. Hook
 higher up a wall and off to one side to swing past it, and let go on the way up
 to be thrown onwards.
 
+**The ending:** when the fifth building falls, the world drops into slow motion,
+TOTAL DEMOLITION! slams across the sky, and a results page opens once you stop
+shooting. The clock runs from your first shot to the last building. Every second
+under 5:00 adds 1,000 points, and every shot under 100 adds 2,000. The best score
+and time are kept in the browser. On the page, hold the rebuild button to go
+again, fire to keep smashing, or open yellkell.com by pointing at it and firing
+(Y on desktop).
+
 ## How the destruction works
 
 IWSDK's physics (Havok) allows one rigid body per entity, and a Quest cannot
@@ -84,6 +92,8 @@ draws everything:
 | Weapon behaviour, wrist readout        | `src/systems/weapons.ts`     |
 | Weapon models                          | `src/systems/arsenal.ts`     |
 | The bazooka's eyes                     | `src/systems/eyes.ts`        |
+| The ending, bonuses, saved bests       | `src/systems/finale.ts`      |
+| Results page and sky lettering         | `src/fx/results.ts`          |
 | BOOM! lettering                        | `src/fx/words.ts`            |
 | Fire, smoke, dust, sound               | `src/fx/`                    |
 
@@ -96,6 +106,8 @@ game in the emulator (they need Bash and Python with Pillow):
 ```sh
 bash tests/xr.sh                 # every headset control
 bash tests/run.sh desktop.mjs    # every desktop control
+bash tests/run.sh finale.mjs     # the ending on desktop
+bash tests/finalexr.sh           # the ending in a headset
 bash tests/run.sh title.mjs      # the title page on each kind of device
 node tests/solo.mjs game https://crumblevr.web.app/   # play a published copy
 bash tests/run.sh blast.mjs      # bring down the hotel

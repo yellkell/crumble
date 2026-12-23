@@ -1,6 +1,6 @@
 import { type Object3D, Vector3 } from '@iwsdk/core';
 
-type Name = 'boom' | 'rumble' | 'crack' | 'glass' | 'launch' | 'creak' | 'zip' | 'click' | 'beep';
+type Name = 'boom' | 'rumble' | 'crack' | 'glass' | 'launch' | 'creak' | 'zip' | 'click' | 'beep' | 'fanfare';
 
 const SPEED_OF_SOUND = 343;
 const fwd = new Vector3();
@@ -13,6 +13,8 @@ export class Audio {
   private master?: GainNode;
   private readonly buffers = new Map<Name, AudioBuffer>();
   private voices = 0;
+  /** Playback speed for sounds started from now on: below 1 during slow motion. */
+  tempo = 1;
   private readonly last = new Map<Name, number>();
 
   /** Browsers only allow audio after a user gesture. */
@@ -96,6 +98,22 @@ export class Audio {
     this.make('zip', 0.35, (t) => (sin(500 + 1500 * t, t) * 0.4 + white() * 0.35) * Math.exp(-t * 9));
     this.make('click', 0.06, (t) => white() * Math.exp(-t * 130) + sin(900, t) * Math.exp(-t * 90));
     this.make('beep', 0.12, (t) => sin(1250, t) * Math.min(1, t * 200) * Math.exp(-t * 18));
+    // Three quick stabs and a held chord, in buzzy cartoon brass.
+    const stabs: [number, number, number[]][] = [
+      [0, 0.13, [392, 494]], [0.16, 0.13, [392, 494]], [0.32, 0.13, [392, 494]], [0.5, 1.5, [262, 523, 659, 784]],
+    ];
+    a = 0;
+    this.make('fanfare', 2.1, (t) => {
+      let s = 0;
+      for (const [at, long, notes] of stabs) {
+        const u = t - at;
+        if (u < 0 || u > long) continue;
+        const level = Math.min(1, u * 60, (long - u) * 14) * (0.7 + 0.3 * Math.exp(-u * 6));
+        for (const f of notes) s += ((((u * f * (1 + 0.004 * Math.sin(u * 34))) % 1) * 2 - 1) * level) / notes.length;
+      }
+      a += (s - a) * 0.34;
+      return a;
+    });
   }
 
   setListener(head: Object3D): void {
@@ -132,7 +150,7 @@ export class Audio {
     this.last.set(name, now);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.playbackRate.value = rate * (0.92 + Math.random() * 0.16);
+    src.playbackRate.value = rate * this.tempo * (0.92 + Math.random() * 0.16);
     const g = ctx.createGain();
     g.gain.value = gain;
     const p = ctx.createPanner();

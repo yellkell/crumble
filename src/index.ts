@@ -2,6 +2,7 @@ import '@fontsource/bangers/latin-400.css';
 import { World } from '@iwsdk/core';
 import projectOptions from 'virtual:iwsdk-project';
 import { DestructionSystem } from './systems/destruction.js';
+import { FinaleSystem } from './systems/finale.js';
 import { PlayerSystem } from './systems/player.js';
 import { WeaponSystem } from './systems/weapons.js';
 
@@ -24,9 +25,10 @@ async function offerPlay(): Promise<void> {
 }
 
 World.create(container, projectOptions).then(async (world) => {
-  // Order matters: movement reads the city, weapons read both.
+  // Order matters: movement reads the city, the results page can claim the trigger, weapons read them all.
   world.registerSystem(DestructionSystem);
   world.registerSystem(PlayerSystem);
+  world.registerSystem(FinaleSystem);
   world.registerSystem(WeaponSystem);
   const destruction = world.getSystem(DestructionSystem)!;
 
@@ -46,6 +48,7 @@ World.create(container, projectOptions).then(async (world) => {
       crumbleWorld: world,
       crumblePlayer: world.getSystem(PlayerSystem),
       crumbleWeapons: world.getSystem(WeaponSystem),
+      crumbleFinale: world.getSystem(FinaleSystem),
     });
   }
 }).catch((error: unknown) => {

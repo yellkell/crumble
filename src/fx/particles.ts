@@ -28,7 +28,7 @@ const s3 = new Vector3();
 const q4 = new Quaternion();
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
-const enum P { Dust, Smoke, Fire, Spark, Star }
+const enum P { Dust, Smoke, Fire, Spark, Star, Flare }
 /** Cut-out shapes the billboard shader can draw. */
 const enum Look { Puff, Flame, Star, Spark }
 
@@ -208,11 +208,11 @@ class Billboards {
     for (let i = 0; i < this.n; i++) {
       const t = this.life[i] / this.span[i];
       const type = this.type[i];
-      const drag = Math.exp(-dt * (type === P.Dust ? 1.5 : type === P.Spark ? 0.6 : 2.4));
+      const drag = Math.exp(-dt * (type === P.Dust ? 1.5 : type === P.Spark ? 0.6 : type === P.Flare ? 1.7 : 2.4));
       const o = i * 3;
       this.vel[o] *= drag;
       this.vel[o + 1] = this.vel[o + 1] * drag +
-        (type === P.Smoke ? 0.9 : type === P.Fire ? 2.2 : type === P.Spark ? -7 : 0.05) * dt;
+        (type === P.Smoke ? 0.9 : type === P.Fire ? 2.2 : type === P.Spark ? -7 : type === P.Flare ? -4 : 0.05) * dt;
       this.vel[o + 2] *= drag;
       for (let k = 0; k < 3; k++) this.px[o + k] += this.vel[o + k] * dt;
       if (this.px[o + 1] < 0.1) this.px[o + 1] = 0.1;
@@ -232,6 +232,9 @@ class Billboards {
       } else if (type === P.Spark) {
         look = Look.Spark;
         k = 1 - t;
+      } else if (type === P.Flare) {
+        look = Look.Spark;
+        k = Math.min(1, t * 9) * (1 - t ** 4);
       }
       pos[i * 4] = this.px[o];
       pos[i * 4 + 1] = this.px[o + 1];
@@ -421,6 +424,11 @@ export class Fx {
     this.finale.push({ x, y, z, left: 1.7 });
   }
 
+  /** Drop any FLATTENED! still to come, so it cannot cover the ending. */
+  hush(): void {
+    this.finale.length = 0;
+  }
+
   /** A column gives way. */
   krak(x: number, y: number, z: number): void {
     this.pick(BREAKS, 1, 0.45, x, y, z, 0.62);
@@ -458,6 +466,32 @@ export class Fx {
     }
     p.spawn(P.Star, x, y, z, 0, 0, 0, 0.34, 7 * s, 4 * s, 1, 0.8, 0.1);
     this.pick(BLASTS, 0, 0.16, x, y + 1.2 * s, z, 1.05);
+  }
+
+  /** One firework: a starburst and two rings of flying stars, in linear RGB. */
+  firework(x: number, y: number, z: number, s: number, outer: ArrayLike<number>, inner: ArrayLike<number>): void {
+    const p = this.puffs;
+    p.spawn(P.Star, x, y, z, 0, 0, 0, 0.45, 9 * s, 7 * s, 1, 0.8, 0.1);
+    for (let ring = 0; ring < 2; ring++) {
+      const c = ring === 0 ? outer : inner;
+      const n = this.n(ring === 0 ? 28 : 14);
+      const speed = (ring === 0 ? 27 : 14) * s;
+      for (let i = 0; i < n; i++) {
+        // Evenly spread over a sphere, so it reads as a ball from anywhere.
+        const h = 1 - (2 * i + 1) / n;
+        const w = Math.sqrt(1 - h * h);
+        const a = i * 2.39996 + ring;
+        p.spawn(
+          P.Flare, x, y, z, Math.cos(a) * w * speed, h * speed + 2, Math.sin(a) * w * speed,
+          rand(1.5, 2.1), (ring === 0 ? 4.6 : 3.4) * s, 0, c[0], c[1], c[2],
+        );
+      }
+    }
+  }
+
+  /** One twinkle of a climbing firework's tail. */
+  spark(x: number, y: number, z: number, size: number): void {
+    this.puffs.spawn(P.Flare, x + rand(-0.2, 0.2), y, z + rand(-0.2, 0.2), rand(-0.6, 0.6), -2, rand(-0.6, 0.6), 0.4, size, 0, 1, 0.75, 0.1);
   }
 
   /** Little starburst for muzzles and hooks. */

@@ -23,7 +23,7 @@ export const BLASTS: readonly Word[] = ['BOOM!', 'KA-POW!', 'BLAM!', 'WHAM!'];
 export const BREAKS: readonly Word[] = ['KRAK!', 'SNAP!'];
 export const CRASHES: readonly Word[] = ['CRASH!', 'SMASH!', 'KRUNCH!', 'THUD!'];
 
-const INK = '#1a1026';
+export const INK = '#1a1026';
 const COLS = 4;
 const CELL_W = 512;
 const CELL_H = 256;
@@ -35,7 +35,7 @@ const INKS: [string, string, string][] = [
   ['#ffe14d', '#e8303f', '#ffffff'], ['#e8303f', '#ffffff', '#ffe14d'], ['#2f7bff', '#ffe14d', '#ffffff'], ['#ffffff', '#ff5fa2', '#ffffff'],
 ];
 
-function burst(g: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, spikes: number, depth: number, seed: number): void {
+export function burst(g: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, spikes: number, depth: number, seed: number): void {
   g.beginPath();
   for (let i = 0; i < spikes * 2; i++) {
     const a = (i / (spikes * 2)) * Math.PI * 2 + seed;
@@ -47,7 +47,7 @@ function burst(g: CanvasRenderingContext2D, cx: number, cy: number, rx: number, 
   g.closePath();
 }
 
-function dots(g: CanvasRenderingContext2D, x0: number, y0: number, w: number, h: number, color: string): void {
+export function dots(g: CanvasRenderingContext2D, x0: number, y0: number, w: number, h: number, color: string): void {
   g.fillStyle = color;
   for (let j = 0; j * 9 < h; j++) {
     for (let i = 0; i * 18 < w; i++) {
@@ -59,6 +59,42 @@ function dots(g: CanvasRenderingContext2D, x0: number, y0: number, w: number, h:
       g.fill();
     }
   }
+}
+
+/** Comic lettering centred on the origin: each letter a little bigger in the middle, leaning and jostling. */
+export function lettering(g: CanvasRenderingContext2D, word: string, maxWidth: number, maxSize: number, fill: string): void {
+  const face = (px: number) => { g.font = `${px}px Bangers, Impact, sans-serif`; };
+  face(maxSize);
+  const fit = Math.min(1, maxWidth / g.measureText(word).width);
+  const size = maxSize * fit;
+  const u = maxSize / 132;
+  g.save();
+  g.lineJoin = 'round';
+  g.textAlign = 'left';
+  g.translate(0, size * 0.36);
+  g.transform(1, -0.07, -0.12, 1, 0, 0);
+  const letters = [...word];
+  face(size);
+  const widths = letters.map((c) => g.measureText(c).width);
+  const total = widths.reduce((a, b) => a + b, 0) + (letters.length - 1) * 3 * u;
+  const pass = (paint: (c: string, x: number, y: number) => void) => {
+    let x = -total / 2;
+    letters.forEach((c, k) => {
+      const mid = 1 - Math.abs((k + 0.5) / letters.length - 0.5) * 2;
+      face(size * (0.9 + 0.2 * mid));
+      paint(c, x, (k % 2 ? -1 : 1) * size * 0.035 + size * 0.05 * mid);
+      x += widths[k] + 3 * u;
+    });
+  };
+  g.strokeStyle = g.fillStyle = INK;
+  g.lineWidth = (20 * fit + 4) * u;
+  pass((c, x, y) => {
+    g.strokeText(c, x + 7 * u, y + 8 * u);
+    g.strokeText(c, x, y);
+  });
+  g.fillStyle = fill;
+  pass((c, x, y) => g.fillText(c, x, y));
+  g.restore();
 }
 
 function drawAtlas(canvas: HTMLCanvasElement): void {
@@ -91,37 +127,8 @@ function drawAtlas(canvas: HTMLCanvasElement): void {
     g.clip();
     dots(g, 40, cy - 80, CELL_W, 180, 'rgba(26,16,38,0.28)');
     g.restore();
-    // Letters: each a little bigger in the middle, leaning and jostling.
-    let size = 132;
-    g.font = `${size}px Bangers, Impact, sans-serif`;
-    const fit = Math.min(1, 372 / g.measureText(word).width);
-    size *= fit;
-    g.translate(cx, cy + size * 0.36);
-    g.transform(1, -0.07, -0.12, 1, 0, 0);
-    g.textAlign = 'left';
-    const letters = [...word];
-    const widths = letters.map((c) => {
-      g.font = `${size}px Bangers, Impact, sans-serif`;
-      return g.measureText(c).width;
-    });
-    const total = widths.reduce((a, b) => a + b, 0) + (letters.length - 1) * 3;
-    const pass = (paint: (c: string, x: number, y: number) => void) => {
-      let x = -total / 2;
-      letters.forEach((c, k) => {
-        const mid = 1 - Math.abs((k + 0.5) / letters.length - 0.5) * 2;
-        g.font = `${size * (0.9 + 0.2 * mid)}px Bangers, Impact, sans-serif`;
-        paint(c, x, (k % 2 ? -1 : 1) * size * 0.035 + size * 0.05 * mid);
-        x += widths[k] + 3;
-      });
-    };
-    g.strokeStyle = g.fillStyle = INK;
-    g.lineWidth = 20 * fit + 4;
-    pass((c, x, y) => {
-      g.strokeText(c, x + 7, y + 8);
-      g.strokeText(c, x, y);
-    });
-    g.fillStyle = fill;
-    pass((c, x, y) => g.fillText(c, x, y));
+    g.translate(cx, cy);
+    lettering(g, word, 372, 132, fill);
     g.restore();
   });
 }

@@ -20,6 +20,7 @@ import { GameState, Weapons } from '../game-components.js';
 import * as Arsenal from './arsenal.js';
 import { DestructionSystem, type Hit, makeHit } from './destruction.js';
 import { Eyes } from './eyes.js';
+import { FinaleSystem } from './finale.js';
 import { flatSpread, PlayerSystem } from './player.js';
 
 const ROCKET_SPEED = 52;
@@ -57,6 +58,7 @@ const FORWARD = new Vector3(0, 0, -1);
 export class WeaponSystem extends createSystem({ game: { required: [GameState] } }) {
   private destruction!: DestructionSystem;
   private body!: PlayerSystem;
+  private finale!: FinaleSystem;
   private readonly launcher = new Group();
   private readonly grapple = new Group();
   private readonly rockets: Rocket[] = [];
@@ -93,9 +95,10 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
   init(): void {
     this.destruction = this.world.getSystem(DestructionSystem)!;
     this.body = this.world.getSystem(PlayerSystem)!;
+    this.finale = this.world.getSystem(FinaleSystem)!;
     this.destruction.onRebuild = () => this.clearProjectiles();
     this.destruction.onDown = (name) => {
-      this.notice = name;
+      this.notice = this.destruction.allDown ? 'Total demolition!' : `${name}: flattened!`;
       this.noticeLeft = 3.2;
     };
 
@@ -200,7 +203,10 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
   /** Move the models between the hands and the desktop camera. */
   private mount(): void {
     // The title page shows the city alone.
-    this.launcher.visible = this.grapple.visible = this.body.playing;
+    this.grapple.visible = this.body.playing;
+    const gun = this.body.playing && !this.finale.pointing;
+    if (gun && !this.launcher.visible) this.draw = 1;
+    this.launcher.visible = gun;
     const mode = this.body.immersive ? 'xr' : 'flat';
     if (mode === this.mounted) return;
     this.mounted = mode;
@@ -223,7 +229,9 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     // The launcher and grapple replace the stock controller models and rays.
     for (const side of ['left', 'right'] as const) {
       const visual = this.input.xr.visualAdapters[side].peek()?.visual;
-      if (visual?.model.visible) visual.model.visible = false;
+      if (!visual) continue;
+      const show = side === 'right' && this.finale.pointing;
+      if (visual.model.visible !== show) visual.model.visible = show;
     }
   }
 
@@ -255,6 +263,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
       return;
     }
     this.aim();
+    this.finale.shot();
     slot.live = true;
     slot.charge = charge;
     slot.age = 0;
@@ -345,17 +354,18 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
       this.destruction.audio.play('click', from.x, from.y, from.z, 1);
     }
     this.cooldown -= dt;
-    if (trigger && this.cooldown <= 0 && !this.destruction.rebuilding) this.fire();
+    if (trigger && this.cooldown <= 0 && !this.destruction.rebuilding && !this.finale.trigger) this.fire();
     const armed = this.charges.reduce((n, c) => n + (c.live ? 1 : 0), 0);
     if (detonate && armed > 0) this.detonate();
     this.hold = rebuild ? this.hold + dt : 0;
+    this.finale.hold = this.held;
     if (this.hold > HOLD_TO_REBUILD) {
       this.hold = -1e9;
       this.destruction.rebuild();
     }
 
     this.pose(dt, armed);
-    this.stepRockets(dt);
+    this.stepRockets(dt * this.destruction.pace);
     this.stepCharges(dt);
     game.setValue(GameState, 'chargesPlaced', armed);
     this.readout(game, armed);
@@ -446,11 +456,16 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     }
   }
 
+  /** How far through holding the rebuild button, 0 to 10. */
+  private get held(): number {
+    return this.hold > 0.05 ? Math.min(10, Math.ceil((this.hold / HOLD_TO_REBUILD) * 10)) : 0;
+  }
+
   private readout(game: Entity, armed: number): void {
     const score = game.getValue(GameState, 'score') ?? 0;
     const tonnes = Math.round(game.getValue(GameState, 'tonnes') ?? 0);
     const down = game.getValue(GameState, 'buildingsDown') ?? 0;
-    const hold = this.hold > 0.05 ? Math.ceil((this.hold / HOLD_TO_REBUILD) * 10) : 0;
+    const hold = this.held;
     const strained = (game.getValue(GameState, 'overloadedColumns') ?? 0) > 0;
     const notice = this.noticeLeft > 0 ? this.notice : '';
     const key = `${score}|${tonnes}|${down}|${armed}|${this.weapon}|${hold}|${strained}|${this.mounted}|${notice}`;
@@ -467,7 +482,8 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
       set('hud-tonnes', `${tonnes.toLocaleString('en-US')} tonnes down`);
       set('hud-buildings', `${down} of ${total} flattened`);
       set('hud-weapon', armed > 0 ? `${name}: ${armed} armed` : name);
-      set('notice', notice ? `${notice}: flattened!` : strained ? 'It\'s giving way!' : '');
+      // The sky says it bigger once they are all down.
+      set('notice', down === total ? '' : notice ? notice : strained ? 'It\'s giving way!' : '');
       return;
     }
     this.drawPanel(score, tonnes, down, total, armed, name, hold, strained, notice);
@@ -555,7 +571,7 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
     }
     g.fillStyle = INK;
     g.fillRect(0, 288, W, 8);
-    const line = notice ? `${notice}: flattened!` : hold > 0 ? 'Rebuilding...' : strained ? "It's giving way!"
+    const line = notice ? notice : hold > 0 ? 'Rebuilding...' : strained ? "It's giving way!"
       : armed > 0 ? 'Grab to detonate' : 'Hold X: rebuild';
     text(line, 28, 352, 46, notice || strained ? '#ffffff' : INK);
     g.lineWidth = 16;

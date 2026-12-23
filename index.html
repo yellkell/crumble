@@ -49,6 +49,12 @@
         left: 50%; top: 22px; translate: -50% 0; padding: 8px 22px 5px; background: #fff; font-size: 30px; white-space: nowrap;
       }
       #notice:empty { display: none; }
+      #results { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; }
+      .results #results { display: flex; }
+      .results :is(#cross, #notice, #score, #weapon) { display: none; }
+      #results canvas { width: min(94vw, 112dvh); height: auto; animation: slam 260ms ease-out; }
+      @keyframes slam { 0% { scale: 0.2; rotate: -9deg; } 65% { scale: 1.07; rotate: 1deg; } 100% { scale: 1; rotate: 0deg; } }
+      @media (prefers-reduced-motion: reduce) { #results canvas { animation: none; } }
       #cross { position: fixed; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px; box-sizing: border-box; border: 3px solid #fff; border-radius: 50%; outline: 3px solid var(--ink); box-shadow: inset 0 0 0 3px var(--ink); }
       #cross::after { content: ""; position: absolute; inset: 8px; border-radius: 50%; background: var(--red); }
     </style>
@@ -65,6 +71,7 @@
       <div id="notice" class="box" role="status"></div>
       <div id="weapon" class="box"><span id="hud-weapon">Rockets</span></div>
       <div id="cross"></div>
+      <div id="results" role="status"></div>
     </div>
     <script type="module" src="/src/index.ts"></script>
   </body>

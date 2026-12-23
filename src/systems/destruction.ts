@@ -12,6 +12,7 @@ import {
   PhysicsShape,
   PhysicsShapeType,
   PhysicsState,
+  PhysicsSystem,
   Quaternion,
   Vector3,
 } from '@iwsdk/core';
@@ -126,6 +127,8 @@ export class DestructionSystem extends createSystem({
   /** Set by PlayerSystem so blasts can shove the player. */
   onBlast?: (x: number, y: number, z: number, radius: number, power: number) => void;
   onRebuild?: () => void;
+  /** Speed of the world: 1 is normal, less is slow motion. Players and their hands ignore it. */
+  pace = 1;
   onDown?: (name: string) => void;
 
   init(): void {
@@ -165,6 +168,21 @@ export class DestructionSystem extends createSystem({
       .addComponent(PhysicsBody, { state: PhysicsState.Static });
     this.addSlabColliders();
     this.world.createEntity().addComponent(GameState);
+
+    // IWSDK's physics has no speed setting, so slow motion hands it shorter frames.
+    const physics = this.world.getSystem(PhysicsSystem)!;
+    const step = physics.update.bind(physics);
+    physics.update = (delta: number) => step(delta * this.pace);
+  }
+
+  get allDown(): boolean {
+    return this.city.buildings.every((b) => b.down);
+  }
+
+  /** Points for something other than breakage. */
+  award(points: number): void {
+    this.score += points;
+    this.stateDirty = true;
   }
 
   // ---------------------------------------------------------------- queries
@@ -361,7 +379,8 @@ export class DestructionSystem extends createSystem({
       b.lost += c.mass[id];
       if (!b.down && b.lost > b.mass * 0.7) {
         b.down = true;
-        this.fx.flattened(b.ox + b.nx * 2, GROUND_Y + 7 + b.floors, b.oz + b.nz * 2);
+        // The last one gets the finale instead.
+        if (!this.allDown) this.fx.flattened(b.ox + b.nx * 2, GROUND_Y + 7 + b.floors, b.oz + b.nz * 2);
         this.onDown?.(b.name);
         this.score += Math.round(b.mass) * 20;
       }
@@ -733,7 +752,7 @@ export class DestructionSystem extends createSystem({
         this.breakGlass(id, b.vx * 0.2, 0, b.vz * 0.2);
         continue;
       }
-      const energy = b.mass * speed * (kind === Kind.Slab ? 0.16 : 0.9);
+      const energy = b.mass * speed * (kind === Kind.Slab ? 0.16 : 0.9) * this.pace;
       c.hp[id] -= energy;
       const bi = c.building[id];
       if (bi >= 0) this.markDirty(c.buildings[bi], 0.06);
@@ -753,7 +772,7 @@ export class DestructionSystem extends createSystem({
       const speed = Math.hypot(vel[0], vel[1], vel[2]);
       // The physics worker reports velocities a few frames after a push.
       if (b.hold > 0) {
-        b.hold--;
+        b.hold -= this.pace;
       } else {
         const jolt = Math.hypot(vel[0] - b.vx, vel[1] - b.vy, vel[2] - b.vz);
         const fallen = Math.hypot(b.vx, b.vy, b.vz);
@@ -903,7 +922,7 @@ export class DestructionSystem extends createSystem({
   }
 
   update(delta: number): void {
-    const dt = Math.min(delta, 0.05);
+    const dt = Math.min(delta, 0.05) * this.pace;
     this.clock += dt;
     this.frame++;
     if (this.rebuildT >= 0) {

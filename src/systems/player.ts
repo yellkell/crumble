@@ -213,6 +213,11 @@ export class PlayerSystem extends createSystem({}) {
     return this.immersive || this.locked;
   }
 
+  /** Standing on something, not swinging or falling. */
+  get settled(): boolean {
+    return this.grounded && !this.roped;
+  }
+
   /** Where the viewer really is, in either mode. */
   get viewer(): Object3D {
     return this.immersive ? this.player.head : this.camera;
