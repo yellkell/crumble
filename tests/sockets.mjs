@@ -5,7 +5,7 @@ export default async ({ frame, page }) => {
   await ready({ frame });
   const out = await frame.evaluate(async () => {
     const A = await import('/src/systems/arsenal.ts'), e = window.crumbleWeapons.eyes, p = A.launcher().getAttribute('position');
-    document.body.classList.add('playing');
+    window.crumblePlayer.setPlaying(true);
     e.__u = e.update.bind(e); e.update = (dt, v) => { e.blinkIn = e.glanceIn = 99; e.since = e.__at ?? 9; e.__u(0, v); };
     const v = window.crumblePlayer.viewer.getWorldPosition(window.crumblePlayer.viewer.position.clone()), rows = [];
     for (const at of [9, 0.02, 0.06, 0.12, 0.2, 0.28, 0.34, 0.42, 0.6, 0.8, 1.1, 1.3]) {

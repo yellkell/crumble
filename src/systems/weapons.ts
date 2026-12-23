@@ -199,6 +199,8 @@ export class WeaponSystem extends createSystem({ game: { required: [GameState] }
 
   /** Move the models between the hands and the desktop camera. */
   private mount(): void {
+    // The title page shows the city alone.
+    this.launcher.visible = this.grapple.visible = this.body.playing;
     const mode = this.body.immersive ? 'xr' : 'flat';
     if (mode === this.mounted) return;
     this.mounted = mode;

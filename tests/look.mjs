@@ -5,7 +5,7 @@ export default async ({ frame, page }) => {
   await frame.waitForTimeout(1200);
   await page.screenshot({ path: 'tests/out/l_menu.png' });
   await ready({ frame });
-  await frame.evaluate(() => { document.body.classList.add('playing'); });
+  await frame.evaluate(() => { window.crumblePlayer.setPlaying(true); });
   const view = (x, y, z, yaw, pitch) => frame.evaluate(([x, y, z, yaw, pitch]) => {
     const p = window.crumblePlayer; p.player.position.set(x, y, z); p.yaw = yaw; p.pitch = pitch; p.vel.set(0, 0, 0);
   }, [x, y, z, yaw, pitch]);

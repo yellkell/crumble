@@ -15,8 +15,10 @@ npm install
 npm run dev
 ```
 
-- **Desktop:** the command opens a browser window. Choose *Play on desktop*, or
-  *Enter VR* to use the emulated Quest 3.
+- **Desktop:** the command opens a browser window. Choose *Enter VR* to use the
+  emulated Quest 3, or add `?desktop` to the address to play with mouse and
+  keyboard. On the published site, a computer with no headset gets *Play* instead
+  of *Enter VR*.
 - **Quest, same Wi-Fi:** run `npx iwsdk dev status` and open the first address
   under `runtimeUrls.network` in the Quest browser. Accept the warning about the
   local certificate, then choose *Enter VR*.
@@ -93,6 +95,7 @@ game in the emulator (they need Bash and Python with Pillow):
 ```sh
 bash tests/xr.sh                 # every headset control
 bash tests/run.sh desktop.mjs    # every desktop control
+bash tests/run.sh title.mjs      # the title page on each kind of device
 bash tests/run.sh blast.mjs      # bring down the hotel
 bash tests/run.sh others.mjs     # bring down the other four
 bash tests/run.sh cost.mjs       # main-thread time per frame
@@ -116,3 +119,4 @@ bash tests/run.sh paint.mjs      # time to draw one frame on this computer
 
 Lettering is set in [Bangers](https://fonts.google.com/specimen/Bangers) by
 Vernon Adams, used under the SIL Open Font License 1.1.
+The title logo is `src/logo.svg`, drawn from the same font by `tools/logo.py`.

@@ -2,7 +2,7 @@
 import { ready } from './lib.mjs';
 export default async ({ frame, page }) => {
   await ready({ frame });
-  await frame.evaluate(() => document.body.classList.add('playing'));
+  await frame.evaluate(() => window.crumblePlayer.setPlaying(true));
   for (const [n, key] of [['rocket', 'Digit1'], ['thrower', 'Digit2']]) {
     await frame.evaluate((k) => { const s = window.crumblePlayer.keys; s.clear(); s.add(k); }, key);
     await frame.waitForTimeout(800);

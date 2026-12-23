@@ -3,7 +3,7 @@ import { ready } from './lib.mjs';
 export default async ({ frame, page }) => {
   await ready({ frame });
   await frame.evaluate(() => {
-    document.body.classList.add('playing');
+    window.crumblePlayer.setPlaying(true);
     const w = window.crumbleWeapons, e = w.eyes; e.__u = e.update.bind(e); e.blinkIn = e.glanceIn = 99;
     e.update = (dt, v) => { e.blinkIn = e.glanceIn = 99; if (e.__at !== undefined) e.since = e.__at; e.__u(0, v); };
   });

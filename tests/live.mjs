@@ -7,12 +7,13 @@ export default async ({ page }) => {
   try {
     await p.setViewportSize({ width: 1200, height: 800 });
     await p.goto(SITE, { waitUntil: 'load' });
-    await p.waitForSelector('#play-flat:not([disabled])', { timeout: 40000 });
+    await p.waitForSelector('#play:not([disabled])', { timeout: 40000 });
     await p.waitForTimeout(3000);
     const a = logs.length; await p.waitForTimeout(3000);
     out.push({ afterStart: a, threeSecondsLater: logs.length });
-    const at = await p.locator('#play-flat').boundingBox();
-    await p.click('#play-flat'); await p.waitForTimeout(600);
+    await p.screenshot({ path: 'tests/out/live_title.png' }); out.push({ title: await p.locator('#title').innerText() });
+    const at = await p.locator('#play').boundingBox();
+    await p.click('#play'); await p.waitForTimeout(600);
     const hud = () => p.evaluate(() => ({ captured: !!document.pointerLockElement, cls: document.body.className, hud: document.getElementById('hud').innerText.replace(/\n/g, ' / ') }));
     out.push(await hud());
     // Nudge left from the button so the crosshair lands on the hotel.

@@ -1,6 +1,6 @@
 export default async ({ frame, page }) => {
   await frame.waitForFunction(() => !!window.crumble, null, { timeout: 30000 });
-  await frame.addStyleTag({ content: '#menu{display:none!important}' });
+  await frame.addStyleTag({ content: '#title{display:none!important}' });
   await frame.waitForTimeout(1500);
   const info = await frame.evaluate(() => {
     const w = window.crumbleWorld, d = window.crumble, r = w.renderer;

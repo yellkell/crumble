@@ -6,9 +6,22 @@ import { PlayerSystem } from './systems/player.js';
 import { WeaponSystem } from './systems/weapons.js';
 
 const container = document.getElementById('scene-container') as HTMLDivElement;
-const xrButton = document.getElementById('enter-vr') as HTMLButtonElement;
-const flatButton = document.getElementById('play-flat') as HTMLButtonElement;
-const status = document.getElementById('xr-status') as HTMLElement;
+const button = document.getElementById('play') as HTMLButtonElement;
+const status = document.getElementById('status') as HTMLElement;
+
+let vr = false;
+
+/** The title has one button: Enter VR, or Play on a computer with no headset (or with ?desktop). */
+async function offerPlay(): Promise<void> {
+  const desktopOnly = new URLSearchParams(location.search).has('desktop');
+  vr = !desktopOnly && ((await navigator.xr?.isSessionSupported('immersive-vr').catch(() => false)) ?? false);
+  const flat = !vr && matchMedia('(any-hover: hover) and (any-pointer: fine)').matches;
+  button.textContent = flat ? 'Play' : 'Enter VR';
+  button.disabled = !vr && !flat;
+  status.textContent = !button.disabled ? '' : window.isSecureContext
+    ? 'Open this page in a VR headset to play.'
+    : 'VR needs an https:// address.';
+}
 
 World.create(container, projectOptions).then(async (world) => {
   // Order matters: movement reads the city, weapons read both.
@@ -17,24 +30,14 @@ World.create(container, projectOptions).then(async (world) => {
   world.registerSystem(WeaponSystem);
   const destruction = world.getSystem(DestructionSystem)!;
 
-  xrButton.addEventListener('click', () => {
+  button.addEventListener('click', () => {
     destruction.audio.unlock();
-    world.launchXR();
+    if (vr) world.launchXR();
+    else void world.getSystem(PlayerSystem)!.startDesktop();
   });
-  flatButton.addEventListener('click', () => {
-    destruction.audio.unlock();
-    void world.getSystem(PlayerSystem)!.startDesktop();
-  });
-  document.body.classList.add('ready');
-  flatButton.disabled = false;
-
-  const supported = (await navigator.xr?.isSessionSupported('immersive-vr').catch(() => false)) ?? false;
-  xrButton.disabled = !supported;
-  status.textContent = supported
-    ? ''
-    : window.isSecureContext
-      ? 'No headset found in this browser. Open this page in the Quest browser to play in VR.'
-      : 'VR needs an https:// address. Reload this page over HTTPS.';
+  // A headset can be plugged in after the page has loaded.
+  navigator.xr?.addEventListener('devicechange', () => void offerPlay());
+  await offerPlay();
 
   if (import.meta.env.DEV) {
     // Test hook: `crumble.explode(x, y, z)` from the console.
@@ -47,5 +50,6 @@ World.create(container, projectOptions).then(async (world) => {
   }
 }).catch((error: unknown) => {
   console.error(error);
+  button.hidden = true;
   status.textContent = `The game could not start: ${error instanceof Error ? error.message : String(error)}`;
 });

@@ -6,9 +6,9 @@ export default async ({ page, frame }) => {
     await p.goto(frame.url(), { waitUntil: 'load' });
     await p.waitForFunction(() => !!window.crumble, null, { timeout: 30000 });
     await p.waitForTimeout(1200);
-    await p.evaluate(() => { document.body.classList.add('playing'); const q = window.crumblePlayer; q.player.position.set(5.5, 0, 6.5); q.yaw = 0.72; q.pitch = 0.2; q.vel.set(0, 0, 0); });
+    await p.evaluate(() => { window.crumblePlayer.setPlaying(true); const q = window.crumblePlayer; q.player.position.set(5.5, 0, 6.5); q.yaw = 0.72; q.pitch = 0.2; q.vel.set(0, 0, 0); });
     // Leave only the game on the page: no emulator button.
-    await p.evaluate(() => { for (const e of document.body.children) if (!['scene-container', 'menu', 'hud'].includes(e.id) && e.tagName !== 'SCRIPT') e.style.display = 'none'; });
+    await p.evaluate(() => { for (const e of document.body.children) if (!['scene-container', 'title', 'hud'].includes(e.id) && e.tagName !== 'SCRIPT') e.style.display = 'none'; });
     const boom = (s) => p.evaluate((s) => window.crumble.explode(...s), s);
     await boom([-10.4, 6, -14.4]); await p.waitForTimeout(500);
     await boom([-14.4, 2.5, -10.2]); await p.waitForTimeout(110);

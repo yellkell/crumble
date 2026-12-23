@@ -1,6 +1,6 @@
 export async function ready({ frame }) {
   await frame.waitForFunction(() => !!window.crumble, null, { timeout: 30000 });
-  await frame.addStyleTag({ content: '#menu{display:none!important}' });
+  await frame.addStyleTag({ content: '#title{display:none!important}' });
   await frame.waitForTimeout(800);
 }
 export const stat = (frame, l, b = 0) => frame.evaluate(([l, b]) => {

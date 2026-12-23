@@ -208,6 +208,11 @@ export class PlayerSystem extends createSystem({}) {
     }
   }
 
+  /** False while the title page is up. */
+  get playing(): boolean {
+    return this.immersive || this.locked;
+  }
+
   /** Where the viewer really is, in either mode. */
   get viewer(): Object3D {
     return this.immersive ? this.player.head : this.camera;
