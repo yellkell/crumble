@@ -135,3 +135,5 @@ Lettering is set in [Bangers](https://fonts.google.com/specimen/Bangers) by
 Vernon Adams, used under the SIL Open Font License 1.1.
 The title logo and app icon are drawn from the same font by `tools/logo.py`;
 `tools/icons.mjs` renders the icon sizes in `public/icons`.
+The tab icon is the bazooka's eye, drawn by hand for tiny sizes in
+`public/icons/favicon.svg`.
