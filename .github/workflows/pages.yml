@@ -1,4 +1,8 @@
-name: Publish to GitHub Pages
+name: Publish
+
+# Every push to main goes live on crumblevr.web.app and yellkell.github.io/crumble.
+# The Firebase half needs the repo secret FIREBASE_SERVICE_ACCOUNT: the JSON key of a
+# service account on blast-513a1 with only the "Firebase Hosting Admin" role.
 
 on:
   push:
@@ -28,6 +32,11 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: dist
+          retention-days: 1
 
   deploy:
     needs: build
@@ -41,3 +50,26 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  firebase:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+    steps:
+      - if: env.KEY == ''
+        run: echo "::notice::crumblevr.web.app was not updated. The FIREBASE_SERVICE_ACCOUNT secret is not set."
+      - if: env.KEY != ''
+        uses: actions/checkout@v7
+      - if: env.KEY != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: dist
+      - if: env.KEY != ''
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: blast-513a1
+          channelId: live
+          firebaseToolsVersion: 15.15.0
