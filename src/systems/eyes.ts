@@ -17,6 +17,13 @@ const WIDE = 1.5;
 const SQUINT = 0.16;
 const target = new Vector3();
 
+/** Distance of a resting eye from the tank's centre line, and how far its socket's rim lies below its middle. */
+const OUT = Math.hypot(Arsenal.EYE.x, Arsenal.EYE.y);
+const RIM = OUT - Arsenal.SOCKET_TOP;
+const SHELL = Arsenal.EYE.r + 0.003;
+/** Squared radius of the circle where the resting eye meets the rim. */
+const SEAT = SHELL * SHELL - RIM * RIM;
+
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 /** 0 before `from`, 1 after `to`, smooth between. */
 const ramp = (t: number, from: number, to: number) => {
@@ -92,8 +99,13 @@ export class Eyes {
       target.copy(viewer).addScaledVector(this.glance, 1 - Math.max(shock, squint));
       target.x += (Math.random() - 0.5) * shiver;
       target.y += (Math.random() - 0.5) * shiver;
+      // A bigger eye has to stand further out to sit on the same rim, or it swallows its socket.
+      const size = 1 + shock * 0.3 - squint * 0.04;
+      const lift = Math.sqrt(Math.max(0, (SHELL * size) ** 2 - SEAT)) - RIM;
+      e.look.scale.setScalar(size);
+      e.look.position.x = e.side * Arsenal.EYE.x * (1 + lift / OUT);
+      e.look.position.y = Arsenal.EYE.y * (1 + lift / OUT);
       e.look.lookAt(target);
-      e.look.scale.setScalar(1 + shock * 0.3 - squint * 0.04);
       const top = mix(mix(mix(REST, WIDE, shock), SQUINT, squint), -0.12, shut);
       const low = mix(mix(mix(1.25, WIDE, shock), 0.42, squint), 0.12, shut);
       e.upper.rotation.set(-top, 0, 0);

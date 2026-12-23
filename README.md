@@ -107,6 +107,7 @@ bash tests/run.sh towers.mjs     # views of the outer city
 bash tests/edges.sh              # comfort ring and charge gun, in a headset session
 bash tests/run.sh arms.mjs       # both guns from several sides
 bash tests/run.sh eyes.mjs       # the bazooka's eyes at rest and through a shot
+bash tests/run.sh sockets.mjs    # do the eyes stay clear of their sockets?
 bash tests/run.sh dial.mjs       # gap between the bazooka and its dial
 bash tests/run.sh paint.mjs      # time to draw one frame on this computer
 ```

@@ -129,6 +129,8 @@ const onGauge = (z = 0) => new Matrix4().makeRotationX(GAUGE.tilt).setPosition(G
 
 /** Eye socket centre (mirrored across x) and eyeball radius. */
 export const EYE = { x: 0.079, y: 0.103, z: -0.215, r: 0.046 };
+/** How far the sockets' rims stand from the tank's centre line. */
+export const SOCKET_TOP = 0.112;
 
 /** Eyeball with its iris at +Z. */
 export const eyeball = (): BufferGeometry => {
@@ -192,7 +194,7 @@ export const launcher = (): BufferGeometry => {
   }
   for (const s of [-1, 1]) {
     // Sockets for the eyes, which are separate so they can look round.
-    g.lathe([[0.034, 0.085], [0.05, 0.092], [0.052, 0.104], [0.044, 0.112]], 18, 0, 0, 0, NAVY, S.Paint,
+    g.lathe([[0.034, 0.085], [0.05, 0.092], [0.052, 0.104], [0.0445, SOCKET_TOP]], 18, 0, 0, 0, NAVY, S.Paint,
       new Matrix4().makeRotationZ(-s * Math.atan2(EYE.x, EYE.y)).setPosition(0, 0, EYE.z));
     // Chrome pipes sweeping back off the tank.
     for (const [a, back, w] of [[1.5, 0.27, 0.0145], [1.95, 0.21, 0.0145], [2.4, 0.15, 0.0145]] as const) {
