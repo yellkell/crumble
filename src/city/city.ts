@@ -495,6 +495,14 @@ function roofProp(
   );
 }
 
+/** A nod to one of yellkell's other games, in the middle of a roof and tall enough to clear the parapet. */
+function billboard(city: City, b: Building, name: MeshName, ry: number, half: [number, number, number]): void {
+  city.add(
+    name, Kind.Roof, b.ox + (b.nx * BAY) / 2, GROUND_Y + b.floors * STOREY + 1.5, b.oz + (b.nz * BAY) / 2, ry, half, 2.5, 60, 0xffffff,
+    { building: b.id, floor: b.floors, cell: (b.nz >> 1) * b.nx + (b.nx >> 1) },
+  );
+}
+
 /** Closest wall of a building on one side and storey, for hanging signs on. */
 function wallAt(city: City, b: Building, f: number, side: number, x: number, z: number): number {
   let best = -1;
@@ -537,10 +545,10 @@ export function buildCity(city: City): void {
   roofProp(city, hotel, 'aircon', 2, 1, [0.9, 0.55, 0.65], 0.62, 0.8);
 
   const brick = addBuilding(city, {
-    name: 'Foundry Lofts', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    name: 'Pad Work Gym', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
     tint: 0xff4a35, groundTint: 0x2fb4ff, rooms: ['lounge', 'bedroom'], safety: 1.36,
   }, 11, -24, 3, 3, 4);
-  roofProp(city, brick, 'waterTower', 1, 1, [1.4, 2.4, 1.4], 2.47, 4);
+  billboard(city, brick, 'padSign', -Math.PI / 4, [3.6, 4.1, 0.9]);
   hang(city, brick, 'bookSign', 0, 0, 17, shopY, -11.55, 0, [1.3, 0.3, 0.06], 0.1);
   hang(city, brick, 'bookSign', 0, 3, 10.55, shopY, -18, -Math.PI / 2, [1.3, 0.3, 0.06], 0.1);
   for (let f = 1; f < 4; f++) {
@@ -561,15 +569,18 @@ export function buildCity(city: City): void {
   );
 
   const ochre = addBuilding(city, {
-    name: 'Ochre Row', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    name: 'Pepperball Arena', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
     tint: 0xff62a5, groundTint: 0xffd633, rooms: ['bedroom', 'lounge'], safety: 1.36,
   }, -44, -23.5, 3, 3, 3);
   hang(city, ochre, 'cafeSign', 0, 0, -38, shopY, -11.05, 0, [1.1, 0.3, 0.06], 0.1);
+  billboard(city, ochre, 'pepperSign', Math.atan2(1, 0.7), [5.2, 3.5, 0.35]);
   const shop = addBuilding(city, {
-    name: 'Corner Shop', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
+    name: 'Fire Fight Club', wall: 'brickWall', ground: 'storefront', pier: 'brickPier', cornice: 'brickCornice', cap: 'brickCap',
     tint: 0xa06bff, groundTint: 0xff5a8f, rooms: ['lounge'], safety: 1.32,
   }, 28, -20, 3, 2, 2);
   hang(city, shop, 'bakerySign', 0, 0, 34, shopY, -11.55, 0, [1.4, 0.3, 0.06], 0.1);
+
+  billboard(city, shop, 'ffSign', -Math.PI / 4, [4.2, 2.9, 0.45]);
 
   // Traffic.
   const cars: [number, number, number, number][] = [

@@ -8,6 +8,9 @@ sounds here are original.
 
 ![A rocket hits the hotel, its lower floors fail, and it collapses](preview.jpg)
 
+The rooftop signs nod to three of yellkell's other games: FIRE FIGHT 2, PEPPERBALL
+LEAGUE and PAD WORK (`src/city/kit-nods.ts`). Shoot the FF2 one.
+
 ## Run it
 
 ```sh

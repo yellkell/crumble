@@ -329,8 +329,8 @@ export class DestructionSystem extends createSystem({
         });
         this.claim(id);
         if (c.batches[c.batch[id]].def.fuel) {
-          this.fx.fire(c.x[id], 0.8, c.z[id], 9, 1.1);
-          this.explodeLater(rand(0.35, 0.9), c.x[id], 0.8, c.z[id], 2.7, 120);
+          this.fx.fire(c.x[id], Math.max(0.8, c.y[id]), c.z[id], 9, 1.1);
+          this.explodeLater(rand(0.35, 0.9), c.x[id], Math.max(0.8, c.y[id]), c.z[id], 2.7, 120);
         }
       }
     }

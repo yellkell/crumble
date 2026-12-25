@@ -1,6 +1,7 @@
 import { type BufferGeometry, IcosahedronGeometry } from '@iwsdk/core';
 import { at, GeoBuilder, S } from './geo.js';
 import * as F from './kit-facades.js';
+import * as N from './kit-nods.js';
 import * as P from './kit-props.js';
 
 import { BAY, STOREY } from './kit-facades.js';
@@ -129,6 +130,9 @@ export const KIT = {
   bookSign: { shadow: false, outline: true, debris: 0xffe14d, build: P.bookSign },
   cafeSign: { shadow: false, outline: true, debris: 0xffe14d, build: P.cafeSign },
   officeName: { shadow: block(9.6, 1.1, 0.1, 0.7), outline: true, debris: 0x9fd4ff, build: P.officeName },
+  ffSign: { lift: 2.9, shadow: block(8, 5.6, 0.5, 3.2), outline: true, debris: 0xff5a1f, fuel: true, build: N.ffSign },
+  pepperSign: { lift: 3.5, shadow: block(10, 5.6, 0.5, 3.6), outline: true, debris: 0xe8303f, build: N.pepperSign },
+  padSign: { lift: 4.1, shadow: block(5, 7.4, 1.5, 3.7), outline: true, debris: 0xffa81f, build: N.padSign },
   waterTower: { outline: true, debris: 0xe88a3c, build: P.waterTower },
   aircon: { outline: true, debris: 0xe6e0fa, build: P.aircon },
   car: { shadow: P.carShadow, outline: true, debris: 0xff6b5e, fuel: true, build: P.car },
